@@ -17,6 +17,7 @@
     "skills",
     "src",
     "server/drops-mcp.mjs",
+    "server/THIRD_PARTY_NOTICES.md",
     "README.md",
     "LICENSE"
   ],

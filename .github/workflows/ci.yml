@@ -9,6 +9,13 @@ permissions:
   contents: read
 
 jobs:
+  # Suite-wide secret-scan gate, one normative source (kontourai/.github).
+  secret-scan:
+    name: Secret Scan
+    uses: kontourai/.github/.github/workflows/secret-scan.yml@main
+    permissions:
+      contents: read
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -27,7 +34,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       # Station installs the committed server bundle; it must match the source.
-      - name: Server bundle is current
-        run: git diff --exit-code server/drops-mcp.mjs
+      - name: Server bundle and its notices are current
+        run: git diff --exit-code server/drops-mcp.mjs server/THIRD_PARTY_NOTICES.md
       # The pane built the way a Station install builds it.
       - run: npm run build
