@@ -39,6 +39,14 @@ These are served by `server/drops-mcp.mjs`:
 
 Bad input gets back `{ "refused": true, "message": "…" }`.
 
+**Stores that refuse servers.** Most Shopify stores answer 429 to anything
+that isn't a browser, and Drops doesn't pretend to be one. Instead it answers
+`{ "blocked": true, "readInBrowser": [...], "partial": {...} }`. The agent
+then reads the page in your Station browser and passes what it saw as `page`
+(`{ title, text }` from `browser_snapshot`). The variant id comes from the
+store's own address after a size is picked (`?variant=<id>`). In the pane,
+choose **Let the agent read it**, or **Fill it in myself** and paste that link.
+
 All page reads go through `@kontourai/forage`: guarded egress (no private or
 loopback addresses), robots.txt, and at least 1 s between requests to a host.
 
@@ -51,6 +59,15 @@ src             the pane (React; Station's SDK is provided by the host)
 agents, skills  the Drops agent and its setup and watch skills
 tooling         dev dependencies; the plugin's package.json has none, because Station runs npm install in it at install time
 ```
+
+## Install in Station
+
+```sh
+npm run package   # writes out/station-drops: only what Station installs
+```
+
+Then in Station go to **Apps › Library › Install plugin**, paste the
+`out/station-drops` path, review and install. Open **Drops** from the dock.
 
 ## Develop
 
