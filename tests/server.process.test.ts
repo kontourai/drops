@@ -1,0 +1,167 @@
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { afterAll, beforeAll, expect, test } from 'vitest';
+
+const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`../packages/core/tests/fixtures/${name}`, import.meta.url)), 'utf8');
+const productJson = JSON.parse(fixture('shopify-product.js.json'));
+
+let store: Server;
+let origin: string;
+let dataDir: string;
+let client: Client;
+const requests: string[] = [];
+
+async function call(name: string, args: Record<string, unknown> = {}) {
+  const result = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
+  const text = result.content[0]?.text ?? '';
+  // Station hides isError text, so a refusal must be an ordinary result.
+  expect(result.isError).toBeFalsy();
+  // What Station's tool route hands the pane: the parsed first text block.
+  const data = JSON.parse(text);
+  return data?.refused ? { error: data.message } : data;
+}
+
+beforeAll(async () => {
+  store = createServer((req, res) => {
+    requests.push(req.url ?? '');
+    if (req.url === '/products/runner-9-dune') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-shopid': '123' });
+      res.end(fixture('shopify-product.html'));
+    } else if (req.url === '/products/runner-9-dune.js') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(productJson));
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  store.listen(0, '127.0.0.1');
+  await once(store, 'listening');
+  origin = `http://127.0.0.1:${(store.address() as { port: number }).port}`;
+  dataDir = mkdtempSync(join(tmpdir(), 'drops-plugin-data-'));
+  client = new Client({ name: 'drops-test', version: '1' });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL('../server/drops-mcp.mjs', import.meta.url))],
+      env: {
+        PLUGIN_DATA: dataDir,
+        DROPS_TEST_NOW: '2026-12-08T17:00:00Z',
+        DROPS_TEST_LOOPBACK_ORIGINS: origin,
+        PATH: process.env['PATH'] ?? '',
+      },
+    }),
+  );
+});
+
+afterAll(async () => {
+  await client?.close();
+  store?.close();
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('the bundled server lists every Drops tool', async () => {
+  const { tools } = await client.listTools();
+  expect(tools.map((t) => t.name).sort()).toEqual([
+    'drops_add',
+    'drops_check',
+    'drops_checkout_link',
+    'drops_get',
+    'drops_inspect',
+    'drops_list',
+    'drops_plan',
+    'drops_read_page',
+    'drops_readiness',
+    'drops_remove',
+    'drops_update',
+  ]);
+  expect(tools.find((t) => t.name === 'drops_inspect')?.annotations?.readOnlyHint).toBe(true);
+});
+
+test('agentic setup: inspect, add with ids and time, plan scheduler jobs, watch the queue', async () => {
+  const report = await call('drops_inspect', { url: `${origin}/products/runner-9-dune` });
+  expect(report.platform.value).toBe('shopify');
+  expect(report.queueSystem.value).toBe('queue-it');
+  expect(report.product.variants.map((v: { id: string }) => v.id)).toEqual(['4401', '4402', '4403']);
+  expect(report.times[0].at).toBe('2026-12-12T15:00:00.000Z');
+  expect(report.checkoutPreview.url).toBe(`${origin}/cart/4401:1?storefront=true`);
+
+  const { drop } = await call('drops_add', {
+    url: `${origin}/products/runner-9-dune`,
+    kind: 'timed-queue',
+    opensAt: '2026-12-12T10:00',
+    timeZone: 'ET',
+    items: [{ variantId: '4402', quantity: 1 }],
+  });
+  expect(drop.name).toBe('Runner 9 "Dune"');
+  expect(drop.platform).toBe('shopify');
+  expect(drop.queueSystem).toBe('queue-it');
+  expect(drop.opensAt).toBe('2026-12-12T15:00:00.000Z');
+  expect(drop.checkout.url).toBe(`${origin}/cart/4402:1?storefront=true`);
+
+  const { jobs } = await call('drops_plan', { id: drop.id });
+  expect(jobs.map((j: { schedule: { timeMs: number } }) => new Date(j.schedule.timeMs).toISOString())).toEqual([
+    '2026-12-11T15:00:00.000Z',
+    '2026-12-12T14:30:00.000Z',
+    '2026-12-12T14:50:00.000Z',
+    '2026-12-12T15:00:00.000Z',
+  ]);
+  for (const job of jobs) {
+    expect(job.agent).toBe('drops');
+    expect(job.schedule).toMatchObject({ kind: 'at', deleteAfterRun: true });
+    expect(job.prompt).toContain(drop.id);
+    expect(job.prompt).toMatch(/never add to cart/i);
+  }
+  expect(jobs[2].prompt).toContain('browser_open');
+
+  const waiting = await call('drops_read_page', {
+    id: drop.id,
+    url: 'https://example-supply.queue-it.net/?c=x&e=drop',
+    text: "You're now in line. Number in line: 1,604. Your estimated wait time is 6 minutes.",
+  });
+  expect(waiting).toMatchObject({ state: 'waiting-room', position: 1604, waitMinutes: 6, personsTurn: false });
+  const turn = await call('drops_read_page', { id: drop.id, url: `${origin}/products/runner-9-dune`, text: 'Runner 9 Size 9.5 Add to cart' });
+  expect(turn.personsTurn).toBe(true);
+
+  const saved = await call('drops_get', { id: drop.id });
+  expect(saved.status).toBe('your-turn');
+  expect(saved.timeline.map((e: { kind: string }) => e.kind)).toEqual(['created', 'page:waiting-room', 'page:available']);
+
+  const list = await call('drops_list');
+  expect(list).toEqual([
+    expect.objectContaining({ id: drop.id, minutesUntilOpen: 5640, status: 'your-turn', checkoutUrl: `${origin}/cart/4402:1?storefront=true` }),
+  ]);
+});
+
+test('a restock watch reports the change from sold out to in stock, once', async () => {
+  const { drop } = await call('drops_add', { url: `${origin}/products/runner-9-dune`, kind: 'restock', items: [{ variantId: '4403', quantity: 1 }] });
+  expect(drop.status).toBe('watching');
+  const { jobs } = await call('drops_plan', { id: drop.id });
+  expect(jobs).toEqual([expect.objectContaining({ schedule: { kind: 'every', everyMs: 600_000 } })]);
+
+  expect((await call('drops_check', { id: drop.id })).changes).toEqual([]);
+  productJson.variants[2].available = true;
+  const back = await call('drops_check', { id: drop.id });
+  expect(back.changes.map((c: { kind: string }) => c.kind)).toEqual(['available']);
+  expect(back.checkoutUrl).toBe(`${origin}/cart/4403:1?storefront=true`);
+  expect((await call('drops_check', { id: drop.id })).changes).toEqual([]);
+  expect((await call('drops_get', { id: drop.id })).status).toBe('live');
+});
+
+test('bad input is refused with a message and nothing is fetched or saved', async () => {
+  const before = requests.length;
+  const refused = await call('drops_add', { url: `${origin}/x`, kind: 'timed-queue', opensAt: 'next week', platform: 'shopify', name: 'X' });
+  expect(refused.error).toMatch(/Could not read the open time/);
+  const link = await call('drops_checkout_link', { url: `${origin}/p`, platform: 'shopify', items: [{ variantId: '../admin', quantity: 1 }] });
+  expect(link.error).toMatch(/letters\/digits/);
+  expect(requests.length).toBe(before);
+  const outside = await call('drops_inspect', { url: 'http://10.0.0.1/' });
+  expect(outside.error).toMatch(/Could not read the page/);
+  expect((await call('drops_list')).length).toBe(2);
+});

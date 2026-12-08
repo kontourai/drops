@@ -1,0 +1,199 @@
+import { type FormEvent, useState } from 'react';
+import type { InspectReport } from '../packages/core/src/inspect.js';
+import type { DropKind } from '../packages/core/src/types.js';
+import type { DropsApi } from './api.js';
+import { KIND_LABEL, money, whenLabel } from './view.js';
+
+const ZONES = [
+  ['', 'Page decides'],
+  ['America/New_York', 'Eastern (ET)'],
+  ['America/Chicago', 'Central (CT)'],
+  ['America/Denver', 'Mountain (MT)'],
+  ['America/Los_Angeles', 'Pacific (PT)'],
+  ['Europe/London', 'London'],
+  ['Europe/Paris', 'Central Europe'],
+  ['Asia/Tokyo', 'Tokyo'],
+  ['Australia/Sydney', 'Sydney'],
+] as const;
+
+type Step = { at: 'url' } | { at: 'pick'; report: InspectReport } | { at: 'done'; name: string; scheduled: number; total: number };
+
+export function AddDrop({ api, onClose, onSaved }: { api: DropsApi; onClose: () => void; onSaved: (id: string) => void }) {
+  const [step, setStep] = useState<Step>({ at: 'url' });
+  const [url, setUrl] = useState('');
+  const [zone, setZone] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [variant, setVariant] = useState<string | null>(null);
+  const [quantity, setQuantity] = useState(1);
+  const [time, setTime] = useState<string>('');
+  const [customTime, setCustomTime] = useState('');
+  const [kind, setKind] = useState<DropKind>('timed-queue');
+  const [lead, setLead] = useState(10);
+
+  async function lookUp(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const report = await api.inspect(url.trim(), zone || undefined);
+      setKind(report.kindGuess);
+      setVariant(report.product.variants.find((v) => v.available !== false)?.id ?? report.product.variants[0]?.id ?? null);
+      setTime(report.times[0]?.at ?? (report.kindGuess === 'restock' ? '' : 'custom'));
+      setStep({ at: 'pick', report });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save(report: InspectReport) {
+    setBusy(true);
+    setError(null);
+    try {
+      const opensAt = kind === 'restock' ? undefined : time === 'custom' ? customTime || undefined : time || undefined;
+      if (kind !== 'restock' && !opensAt) throw new Error('Pick or enter when it opens.');
+      const { drop } = await api.add({
+        url: report.finalUrl,
+        kind,
+        ...(report.product.name ? { name: report.product.name } : {}),
+        ...(opensAt ? { opensAt } : {}),
+        // A typed time is wall time in the chosen zone, or the viewer's own.
+        ...(time === 'custom' ? { timeZone: zone || Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
+        ...(time !== 'custom' && report.times.find((t) => t.at === time)?.timeZone ? { timeZone: report.times.find((t) => t.at === time)!.timeZone! } : {}),
+        leadMinutes: lead,
+        items: variant ? [{ variantId: variant, quantity }] : [],
+        platform: report.platform.value,
+        ...(report.queueSystem ? { queueSystem: report.queueSystem.value } : {}),
+      });
+      const { jobs } = await api.plan(drop.id);
+      let scheduled = 0;
+      try {
+        scheduled = await api.schedule(jobs);
+      } catch (e) {
+        setError(`Saved, but scheduling failed: ${(e as Error).message}`);
+      }
+      setStep({ at: 'done', name: drop.name, scheduled, total: jobs.length });
+      onSaved(drop.id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="drops-card drops-add" aria-labelledby="add-h">
+      <div className="drops-row">
+        <h2 id="add-h">Add a drop</h2>
+        <button type="button" className="drops-ghost" onClick={onClose}>Close</button>
+      </div>
+
+      {step.at === 'url' && (
+        <form className="drops-url" onSubmit={lookUp}>
+          <label className="drops-field drops-grow">
+            Product or release page
+            <input type="url" required placeholder="https://store.example/products/…" value={url} onChange={(e) => setUrl(e.target.value)} />
+          </label>
+          <label className="drops-field">
+            Times are in
+            <select value={zone} onChange={(e) => setZone(e.target.value)}>
+              {ZONES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+          <button type="submit" className="drops-primary" disabled={busy}>{busy ? 'Reading…' : 'Look up'}</button>
+        </form>
+      )}
+
+      {step.at === 'pick' && (
+        <div className="drops-pick">
+          <div className="drops-found">
+            {step.report.product.image ? <img src={step.report.product.image} alt="" /> : <div className="drops-thumb" aria-hidden="true" />}
+            <div>
+              <strong>{step.report.product.name ?? step.report.title ?? step.report.finalUrl}</strong>
+              <div className="drops-chips">
+                <span className="drops-chip">{step.report.platform.value === 'unknown' ? 'Store: unknown' : step.report.platform.value}</span>
+                {step.report.queueSystem && <span className="drops-chip drops-chip-blue">Waiting room: {step.report.queueSystem.value}</span>}
+                <span className="drops-chip">{step.report.pageState.replace('-', ' ')}</span>
+              </div>
+            </div>
+          </div>
+
+          <fieldset>
+            <legend>How it sells</legend>
+            <div className="drops-segment">
+              {(Object.keys(KIND_LABEL) as DropKind[]).map((k) => (
+                <label key={k} className={kind === k ? 'on' : ''}>
+                  <input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)} />
+                  {KIND_LABEL[k]}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          {step.report.product.variants.length > 0 && (
+            <fieldset>
+              <legend>What to buy</legend>
+              <div className="drops-variants">
+                {step.report.product.variants.map((v) => (
+                  <label key={v.id} className={`${variant === v.id ? 'on' : ''} ${v.available === false ? 'out' : ''}`}>
+                    <input type="radio" name="variant" checked={variant === v.id} onChange={() => setVariant(v.id)} />
+                    <span>{v.title}</span>
+                    <small>{money(v.priceMinor, step.report.product.currency) ?? ''}{v.available === false ? ' · not yet' : ''}</small>
+                  </label>
+                ))}
+              </div>
+              <label className="drops-field drops-qty">
+                Quantity
+                <input type="number" min={1} max={10} value={quantity} onChange={(e) => setQuantity(Math.max(1, Math.min(10, Number(e.target.value) || 1)))} />
+              </label>
+            </fieldset>
+          )}
+
+          {kind !== 'restock' && (
+            <fieldset>
+              <legend>When it opens</legend>
+              <div className="drops-times">
+                {step.report.times.map((t) => (
+                  <label key={t.at} className={time === t.at ? 'on' : ''}>
+                    <input type="radio" name="time" checked={time === t.at} onChange={() => setTime(t.at)} />
+                    <span>{whenLabel(t.at, t.timeZone)}</span>
+                    <small>“{t.evidence.excerpt}”</small>
+                  </label>
+                ))}
+                <label className={time === 'custom' ? 'on' : ''}>
+                  <input type="radio" name="time" checked={time === 'custom'} onChange={() => setTime('custom')} />
+                  <span>Enter it</span>
+                  <input type="datetime-local" aria-label="Open time" value={customTime} onFocus={() => setTime('custom')} onChange={(e) => setCustomTime(e.target.value)} />
+                </label>
+              </div>
+              <label className="drops-field drops-qty">
+                Open the page
+                <select value={lead} onChange={(e) => setLead(Number(e.target.value))}>
+                  {[5, 10, 15, 20].map((m) => <option key={m} value={m}>{m} min early</option>)}
+                </select>
+              </label>
+            </fieldset>
+          )}
+
+          {step.report.notes.length > 0 && <p className="drops-muted">{step.report.notes.join(' ')}</p>}
+          <div className="drops-row">
+            <button type="button" className="drops-ghost" onClick={() => setStep({ at: 'url' })}>Back</button>
+            <button type="button" className="drops-primary" disabled={busy} onClick={() => save(step.report)}>{busy ? 'Saving…' : 'Save and schedule'}</button>
+          </div>
+        </div>
+      )}
+
+      {step.at === 'done' && (
+        <div className="drops-done" role="status">
+          <strong>{step.name} is set.</strong>
+          <span>{step.total === 0 ? 'Nothing to schedule yet.' : `${step.scheduled} of ${step.total} steps scheduled.`}</span>
+          <button type="button" className="drops-primary" onClick={onClose}>Done</button>
+        </div>
+      )}
+
+      {error && <p className="drops-error" role="alert">{error}</p>}
+    </section>
+  );
+}

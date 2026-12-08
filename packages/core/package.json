@@ -1,0 +1,24 @@
+{
+  "name": "@kontourai/drops",
+  "version": "0.1.0",
+  "description": "Get ready for limited online releases: detect a store's platform and waiting room, find variant ids and announced open times with evidence, build public cart links, plan T-minus steps and read what a queue page is showing. It prepares and reports; it never checks out.",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/kontourai/drops.git", "directory": "packages/core" },
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "default": "./dist/index.js" }
+  },
+  "files": ["dist/", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test tests/node/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "keywords": ["drops", "release", "waiting-room", "queue", "shopify", "cart-permalink", "restock", "kontour"],
+  "engines": { "node": ">=22" },
+  "dependencies": { "@kontourai/forage": "1.0.2" },
+  "devDependencies": { "@types/node": "^25.9.2", "typescript": "^6.0.3" },
+  "publishConfig": { "access": "public", "provenance": true }
+}

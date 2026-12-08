@@ -1,0 +1,32 @@
+{
+  "name": "drops-tooling",
+  "private": true,
+  "type": "module",
+  "description": "Build and test tooling for the Drops plugin. Kept out of the plugin's own package.json, which Station installs with npm.",
+  "scripts": {
+    "build": "npm run build:core && npm run build:server && npm run build:ui",
+    "build:core": "cd ../packages/core && npm run build",
+    "build:server": "node ../scripts/bundle-server.mjs",
+    "build:ui": "tsx ../scripts/build-ui.ts",
+    "typecheck": "cd ../packages/core && npm run typecheck && cd ../.. && tsc --noEmit -p tsconfig.json",
+    "test": "npm run build:core && cd ../packages/core && node --test tests/node/*.test.mjs && cd ../../tooling && npm run build:server && vitest run --root .."
+  },
+  "devDependencies": {
+    "@kontourai/forage": "1.0.2",
+    "@kontourai/station-shared": "0.8.0",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^25.9.2",
+    "@types/react": "^19.2.0",
+    "esbuild": "^0.28.2",
+    "jsdom": "^27.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "tsx": "^4.21.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.0.0",
+    "zod": "^4.6.7",
+    "@kontourai/drops": "workspace:*"
+  }
+}

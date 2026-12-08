@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import type { DropsApi, DropBrief, PlannedJob } from '../src/api';
+import { DropsWorkspace } from '../src/DropsWorkspace';
+import { host } from './stubs/station-sdk';
+import { jobs as createdJobs } from './stubs/station-sdk-client';
+import { materializeDrop } from '../packages/core/src/store';
+import type { Drop } from '../packages/core/src/types';
+import type { InspectReport } from '../packages/core/src/inspect';
+
+const NOW = Date.parse('2026-12-08T17:00:00Z');
+
+const report: InspectReport = {
+  url: 'https://shop.example.com/products/runner-9-dune',
+  finalUrl: 'https://shop.example.com/products/runner-9-dune',
+  status: 200,
+  title: 'Runner 9',
+  platform: { value: 'shopify', evidence: [] },
+  queueSystem: { value: 'queue-it', evidence: [] },
+  product: {
+    name: 'Runner 9 "Dune"', url: '', handle: 'runner-9-dune', productId: '9001', currency: 'USD', image: null, available: false,
+    variants: [
+      { id: '4401', title: '9', available: false, priceMinor: 18000, sku: null },
+      { id: '4402', title: '9.5', available: false, priceMinor: 18000, sku: null },
+    ],
+  },
+  pageState: 'not-yet',
+  times: [{ at: '2026-12-12T15:00:00.000Z', epochMs: Date.parse('2026-12-12T15:00:00.000Z'), basis: 'json-ld', confidence: 0.95, evidence: { where: 'json-ld', excerpt: 'availabilityStarts: 2026-12-12T10:00:00-05:00' }, timeZone: 'America/New_York' }],
+  kindGuess: 'timed-queue',
+  checkoutPreview: null,
+  notes: [],
+};
+
+function fakeApi() {
+  const drops = new Map<string, Drop>();
+  const calls: { op: string; args: unknown }[] = [];
+  const brief = (d: Drop): DropBrief => ({ id: d.id, name: d.name, retailer: d.retailer, kind: d.kind, status: d.status, url: d.url, opensAt: d.opensAt, opensLocal: null, minutesUntilOpen: null, ready: `${d.readiness.filter((r) => r.state === 'ready').length}/${d.readiness.length}`, checkoutUrl: d.checkout?.url ?? null, available: null });
+  const api: DropsApi = {
+    list: async () => [...drops.values()].map(brief),
+    get: async (id) => drops.get(id)!,
+    inspect: async (url, timeZone) => { calls.push({ op: 'inspect', args: { url, timeZone } }); return report; },
+    add: async (input) => { calls.push({ op: 'add', args: input }); const d = materializeDrop(input as never, NOW); drops.set(d.id, d); return { drop: d }; },
+    remove: async (id) => ({ removed: drops.delete(id) }),
+    check: async () => ({ changes: [] }),
+    readiness: async (id, item, state) => {
+      calls.push({ op: 'readiness', args: { id, item, state } });
+      const d = drops.get(id)!;
+      const next = { ...d, readiness: d.readiness.map((r) => (r.id === item ? { ...r, state } : r)) };
+      drops.set(id, next);
+      return next;
+    },
+    plan: async (id) => ({ jobs: drops.get(id)!.triggers.map((t): PlannedJob => ({ name: `drops-${id}-${t.id}`, displayName: t.summary, agent: 'drops', schedule: { kind: 'at', timeMs: t.atMs, deleteAfterRun: true }, prompt: 'p' })) }),
+    schedule: async (jobs) => { calls.push({ op: 'schedule', args: jobs }); return jobs.length; },
+  };
+  return { api, calls, drops };
+}
+
+beforeEach(() => {
+  host.toasts.length = 0;
+  host.chats.length = 0;
+});
+afterEach(cleanup);
+
+test('guided add: paste a URL, pick size and time, save; the plan is scheduled and the drop shows', async () => {
+  const { api, calls } = fakeApi();
+  render(<DropsWorkspace api={api} now={() => NOW} />);
+  await screen.findByText('Nothing to watch yet.');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Add drop' }));
+  fireEvent.change(screen.getByLabelText('Product or release page'), { target: { value: report.url } });
+  fireEvent.change(screen.getByLabelText('Times are in'), { target: { value: 'America/New_York' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Look up' }));
+
+  await screen.findByText('Waiting room: queue-it');
+  expect(calls[0]).toEqual({ op: 'inspect', args: { url: report.url, timeZone: 'America/New_York' } });
+  expect((screen.getByRole('radio', { name: /Queue at a set time/ }) as HTMLInputElement).checked).toBe(true);
+  expect(screen.getByText('“availabilityStarts: 2026-12-12T10:00:00-05:00”')).toBeTruthy();
+  fireEvent.click(screen.getByRole('radio', { name: /9\.5/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save and schedule' }));
+
+  await screen.findByText(/is set\./);
+  expect(screen.getByText('4 of 4 steps scheduled.')).toBeTruthy();
+  expect(calls.find((c) => c.op === 'add')?.args).toMatchObject({
+    url: report.finalUrl,
+    kind: 'timed-queue',
+    opensAt: '2026-12-12T15:00:00.000Z',
+    timeZone: 'America/New_York',
+    leadMinutes: 10,
+    items: [{ variantId: '4402', quantity: 1 }],
+    platform: 'shopify',
+    queueSystem: 'queue-it',
+  });
+  expect((calls.find((c) => c.op === 'schedule')?.args as unknown[]).length).toBe(4);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  const hero = await screen.findByRole('heading', { level: 2, name: 'Runner 9 "Dune"' });
+  expect(hero).toBeTruthy();
+  expect(screen.getAllByText('3d 22h').length).toBeGreaterThan(0);
+  expect(screen.getByRole('link', { name: 'Open filled cart' })).toHaveProperty('href', 'https://shop.example.com/cart/4402:1?storefront=true');
+  expect(within(screen.getByRole('list', { name: 'Progress' })).getByText('Watch').closest('li')).toHaveProperty('ariaCurrent', 'step');
+});
+
+test('readiness chips cycle with one click and the agent box hands off to chat', async () => {
+  const { api, calls, drops } = fakeApi();
+  const { drop } = await api.add({ url: report.url, kind: 'timed-queue', opensAt: '2026-12-08T17:20:00Z', platform: 'shopify', items: [{ variantId: '4401', quantity: 1 }] });
+  render(<DropsWorkspace api={api} now={() => NOW} />);
+  const card = await screen.findByRole('button', { name: 'Card verified with your bank: To do. Change' });
+  expect(screen.getAllByText('00:20:00')).toHaveLength(2);
+  expect(within(screen.getByRole('list', { name: 'Progress' })).getByText('Waiting room').closest('li')).toHaveProperty('ariaCurrent', 'step');
+  fireEvent.click(card);
+  await screen.findByRole('button', { name: 'Card verified with your bank: Ready. Change' });
+  expect(calls.at(-1)).toEqual({ op: 'readiness', args: { id: drop.id, item: 'card', state: 'ready' } });
+  expect(drops.get(drop.id)?.readiness.find((r) => r.id === 'card')?.state).toBe('ready');
+
+  fireEvent.change(screen.getByLabelText('Describe a drop for the agent'), { target: { value: 'Runner 9 Dune size 9.5' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Set up with agent' }));
+  expect(host.chats).toEqual([{ agent: 'drops:drops', message: 'Set up a drop: Runner 9 Dune size 9.5' }]);
+});
+
+test('the Station API layer calls owner-qualified tool names and creates scheduler jobs', async () => {
+  const { stationApi, TOOL_PREFIX } = await import('../src/api');
+  host.toolCalls.length = 0;
+  createdJobs.length = 0;
+  host.callTool = async (_agent, tool) => (tool.endsWith('drops_plan') ? { jobs: [{ name: 'j1' }, { name: 'j2' }] } : { refused: true, message: 'Could not read the page: timeout' });
+  const api = stationApi('http://station.test/api');
+  await expect(api.inspect('https://x.example')).rejects.toThrow('Could not read the page: timeout');
+  const { jobs } = await api.plan('d1');
+  expect(await api.schedule(jobs)).toBe(2);
+  expect(host.toolCalls.map((c) => [c.agent, c.tool])).toEqual([
+    ['drops', `${TOOL_PREFIX}drops_inspect`],
+    ['drops', `${TOOL_PREFIX}drops_plan`],
+  ]);
+  expect(createdJobs).toEqual([
+    { apiBase: 'http://station.test/api', body: { name: 'j1', notifyStart: false } },
+    { apiBase: 'http://station.test/api', body: { name: 'j2', notifyStart: false } },
+  ]);
+  await act(async () => {});
+});

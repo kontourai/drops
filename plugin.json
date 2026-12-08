@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "drops",
+  "version": "0.1.0",
+  "description": "Get ready for limited online releases: watch for open times and restocks, prepare a checklist and a pre-filled cart, join waiting rooms early and get alerted when it is your turn. You check out yourself.",
+  "license": "Apache-2.0",
+  "extensions": {
+    "io.kontourai.station": {
+      "schemaVersion": "1.0",
+      "title": "Drops",
+      "sdkVersion": "^0.8.0",
+      "entrypoint": "./src/index.tsx",
+      "capabilities": ["chat", "navigation", "agents"],
+      "permissions": ["navigation.dock", "tools.invoke", "agents.invoke"],
+      "agents": [{ "slug": "drops", "source": "./agents/drops/agent.json" }],
+      "workspacePanes": [
+        {
+          "version": "1.0",
+          "id": "pane:plugin%3Adrops:drops:workspace",
+          "name": "Drops",
+          "rendererId": "renderer:plugin%3Adrops:plugin-component:drops-workspace",
+          "renderer": { "kind": "plugin-component", "name": "drops-workspace" },
+          "placement": { "supportedRegions": ["primary"], "preferredRegion": "primary" },
+          "modes": [{ "id": "default", "contextRequirement": { "project": true } }],
+          "provenance": { "origin": "plugin", "pluginId": "drops" },
+          "lifecycle": { "stage": "stable" }
+        }
+      ]
+    }
+  }
+}

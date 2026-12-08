@@ -1,0 +1,305 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { McpServer } from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import * as z from 'zod/v4';
+import {
+  buildCheckoutLink,
+  classifyPage,
+  type Drop,
+  DropInputError,
+  DropStore,
+  forageFetcher,
+  formatInZone,
+  inspectUrl,
+  type PageFetcher,
+  pollIntervalMinutes,
+  productPageLink,
+  summarizeCheck,
+} from '@kontourai/drops';
+import { jobsFor } from './plan-jobs.js';
+
+export const VERSION = '0.1.0';
+const USER_AGENT = `StationDrops/${VERSION} (+https://github.com/kontourai/drops)`;
+
+export interface ServerDeps {
+  readonly store: DropStore;
+  readonly fetcher: PageFetcher;
+  readonly now: () => number;
+  readonly agentSlug: string;
+}
+
+const kind = z.enum(['timed-queue', 'registered', 'restock']);
+const platform = z.enum(['shopify', 'woocommerce', 'bigcommerce', 'salesforce-commerce', 'magento', 'squarespace', 'unknown']);
+const queueSystem = z.enum(['queue-it', 'cloudflare-waiting-room', 'akamai-visitor-prioritization', 'unknown']);
+const items = z.array(z.object({ variantId: z.string().describe('Variant id from drops_inspect'), quantity: z.number().int().min(1).max(99) })).max(10);
+const channel = z.enum(['push', 'sound', 'inbox']);
+
+function ok(data: unknown) {
+  return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 1) }], structuredContent: { result: data } as Record<string, unknown> };
+}
+
+/**
+ * An expected refusal (bad input, unreadable page) is an ordinary result, not
+ * an MCP error: Station replaces every plugin `isError` text with a generic
+ * "MCP tool call failed", which would hide the reason from the pane.
+ */
+function fail(message: string) {
+  const data = { refused: true, message };
+  return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: { result: data } as Record<string, unknown> };
+}
+
+async function guard<T>(fn: () => Promise<T>) {
+  try {
+    return ok(await fn());
+  } catch (error) {
+    if (error instanceof DropInputError) return fail(error.message);
+    throw error;
+  }
+}
+
+/** The compact view agents and the pane list from. */
+export function brief(drop: Drop, now: number) {
+  const opens = drop.opensAt ? Date.parse(drop.opensAt) : null;
+  return {
+    id: drop.id,
+    name: drop.name,
+    retailer: drop.retailer,
+    kind: drop.kind,
+    status: drop.status,
+    url: drop.url,
+    opensAt: drop.opensAt,
+    opensLocal: opens !== null ? formatInZone(opens, drop.timeZone ?? 'UTC') : null,
+    minutesUntilOpen: opens !== null ? Math.round((opens - now) / 60_000) : null,
+    ready: `${drop.readiness.filter((r) => r.state === 'ready').length}/${drop.readiness.length}`,
+    checkoutUrl: drop.checkout?.url ?? null,
+    available: drop.lastCheck?.available ?? null,
+  };
+}
+
+export function createServer(deps: ServerDeps): McpServer {
+  const { store, fetcher, now } = deps;
+  const server = new McpServer({ name: 'drops', version: VERSION });
+
+  server.registerTool(
+    'drops_inspect',
+    {
+      description:
+        'Read a product or release page once (read-only). Returns the store platform, any waiting-room system, product name, variants with their ids and stock, candidate open times with the quote each came from, a guess at how it sells, and a cart-link preview. Use it before drops_add.',
+      inputSchema: z.object({
+        url: z.string().url(),
+        timeZone: z.string().optional().describe('Zone for times the page states without one, e.g. America/New_York or ET'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ url, timeZone }) => {
+      const result = await inspectUrl(url, { fetcher, now, defaultTimeZone: timeZone ?? null });
+      return result.ok ? ok(result.report) : fail(`Could not read the page: ${result.error}`);
+    },
+  );
+
+  server.registerTool(
+    'drops_add',
+    {
+      description:
+        'Save a release to watch. Give the page URL and kind; give opensAt (ISO, or YYYY-MM-DDTHH:mm with timeZone) for a timed release and the variant ids to buy. Missing platform, name or waiting room are filled by reading the page. Returns the drop with its readiness checklist, T-minus plan and cart link. Then call drops_plan to schedule it.',
+      inputSchema: z.object({
+        url: z.string().url(),
+        kind,
+        name: z.string().max(120).optional(),
+        retailer: z.string().max(80).optional(),
+        opensAt: z.string().optional(),
+        timeZone: z.string().optional(),
+        leadMinutes: z.number().int().min(1).max(120).optional().describe('How early to open the page and join the waiting room (default 10)'),
+        items: items.optional(),
+        notify: z.array(channel).optional(),
+        platform: platform.optional(),
+        queueSystem: queueSystem.optional(),
+        straightToCheckout: z.boolean().optional().describe('Shopify: link straight to checkout instead of the cart'),
+        discountCode: z.string().max(40).optional(),
+      }),
+    },
+    async (input) =>
+      guard(async () => {
+        let filled = input;
+        if (!input.platform || !input.name) {
+          const result = await inspectUrl(input.url, { fetcher, now, defaultTimeZone: input.timeZone ?? null });
+          if (result.ok) {
+            const r = result.report;
+            filled = {
+              ...input,
+              platform: input.platform ?? r.platform.value,
+              queueSystem: input.queueSystem ?? r.queueSystem?.value,
+              name: input.name ?? r.product.name ?? undefined,
+              opensAt: input.opensAt ?? (input.kind !== 'restock' ? r.times[0]?.at : undefined),
+            };
+          }
+        }
+        const drop = await store.add(filled);
+        return { drop, next: 'Call drops_plan with this id to get the scheduler jobs to create.' };
+      }),
+  );
+
+  server.registerTool(
+    'drops_list',
+    { description: 'List saved drops, soonest first, in a compact form.', inputSchema: z.object({}), annotations: { readOnlyHint: true } },
+    async () => ok((await store.list()).map((d) => brief(d, now()))),
+  );
+
+  server.registerTool(
+    'drops_get',
+    { description: 'One drop in full: checklist, plan, cart link, last check and timeline.', inputSchema: z.object({ id: z.string() }), annotations: { readOnlyHint: true } },
+    async ({ id }) => {
+      const drop = await store.get(id);
+      return drop ? ok(drop) : fail(`No drop with id "${id}".`);
+    },
+  );
+
+  server.registerTool(
+    'drops_update',
+    {
+      description: 'Change a drop: open time, kind, items, lead time, notification channels or status. The plan and cart link are rebuilt; checklist answers are kept.',
+      inputSchema: z.object({
+        id: z.string(),
+        name: z.string().max(120).optional(),
+        kind: kind.optional(),
+        opensAt: z.string().nullable().optional(),
+        timeZone: z.string().optional(),
+        leadMinutes: z.number().int().min(1).max(120).optional(),
+        items: items.optional(),
+        notify: z.array(channel).optional(),
+        straightToCheckout: z.boolean().optional(),
+        discountCode: z.string().max(40).optional(),
+        status: z.enum(['watching', 'scheduled', 'live', 'in-queue', 'your-turn', 'checkout', 'done', 'missed', 'cancelled']).optional(),
+      }),
+    },
+    async ({ id, ...patch }) => guard(() => store.update(id, patch)),
+  );
+
+  server.registerTool(
+    'drops_remove',
+    { description: 'Delete a drop. Its scheduler jobs must be removed separately.', inputSchema: z.object({ id: z.string() }), annotations: { destructiveHint: true } },
+    async ({ id }) => ok({ removed: await store.remove(id) }),
+  );
+
+  server.registerTool(
+    'drops_check',
+    {
+      description:
+        'Look at a drop\'s page now (one polite request, two on Shopify) and compare with the last look. Returns what changed (back in stock, open time moved, sold out) and records it. Tell the person only when changes is non-empty.',
+      inputSchema: z.object({ id: z.string() }),
+      annotations: { openWorldHint: true },
+    },
+    async ({ id }) =>
+      guard(async () => {
+        const drop = await store.get(id);
+        if (!drop) throw new DropInputError(`No drop with id "${id}".`);
+        const result = await inspectUrl(drop.url, { fetcher, now, defaultTimeZone: drop.timeZone });
+        const { summary, changes } = summarizeCheck(result, drop.lastCheck, new Date(now()).toISOString());
+        await store.setCheck(id, summary);
+        for (const change of changes) {
+          await store.record(id, `check:${change.kind}`, change.note, change.kind === 'available' && drop.kind === 'restock' ? 'live' : undefined);
+        }
+        const msUntil = drop.opensAt ? Date.parse(drop.opensAt) - now() : null;
+        return {
+          changes,
+          summary,
+          checkoutUrl: drop.checkout?.url ?? null,
+          nextCheckInMinutes: pollIntervalMinutes(drop.kind, msUntil),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'drops_readiness',
+    {
+      description: 'Mark a checklist item ready, needing a check, or later. Unknown item ids are added to the checklist.',
+      inputSchema: z.object({ id: z.string(), item: z.string().max(40), state: z.enum(['ready', 'check', 'later', 'unknown']), detail: z.string().max(200).optional() }),
+    },
+    async ({ id, item, state, detail }) => guard(() => store.setReadiness(id, item, state, detail)),
+  );
+
+  server.registerTool(
+    'drops_read_page',
+    {
+      description:
+        'Classify what a shopping or waiting-room page shows from its URL and visible text (e.g. a browser_snapshot): pre-queue, waiting room with position and wait, available, sold out, cart, checkout, or a check only a person can do. With id, records status changes on the drop. When personsTurn is true, alert the person immediately. Never click for them.',
+      inputSchema: z.object({ url: z.string(), title: z.string().optional(), text: z.string().max(200_000), id: z.string().optional() }),
+    },
+    async ({ url, title, text, id }) =>
+      guard(async () => {
+        const reading = classifyPage({ url, title: title ?? null, text });
+        if (id) {
+          const drop = await store.get(id);
+          if (!drop) throw new DropInputError(`No drop with id "${id}".`);
+          const status =
+            reading.state === 'waiting-room' || reading.state === 'pre-queue'
+              ? 'in-queue'
+              : reading.state === 'checkout'
+                ? 'checkout'
+                : reading.personsTurn
+                  ? 'your-turn'
+                  : reading.state === 'sold-out'
+                    ? 'missed'
+                    : undefined;
+          const last = drop.timeline.at(-1);
+          if (status && (status !== drop.status || last?.note !== reading.headline)) {
+            await store.record(id, `page:${reading.state}`, reading.headline, status);
+          }
+        }
+        return reading;
+      }),
+  );
+
+  server.registerTool(
+    'drops_plan',
+    {
+      description:
+        'The Station scheduler jobs that run this drop: one-shot T-minus jobs for a timed release, or a repeating check for a restock. Create each with the Station scheduler (agent, schedule and prompt as given). Re-run after changing the open time.',
+      inputSchema: z.object({ id: z.string() }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ id }) => {
+      const drop = await store.get(id);
+      return drop ? ok({ jobs: jobsFor(drop, deps.agentSlug, now()) }) : fail(`No drop with id "${id}".`);
+    },
+  );
+
+  server.registerTool(
+    'drops_checkout_link',
+    {
+      description:
+        'Build a link that opens the store with items already in the cart (Shopify cart permalink, WooCommerce or BigCommerce add-to-cart URL). The person opens it; nothing is bought. Without a supported platform it returns the product page.',
+      inputSchema: z.object({ url: z.string().url(), platform, items, straightToCheckout: z.boolean().optional(), discountCode: z.string().max(40).optional() }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ url, platform: p, items: list, straightToCheckout, discountCode }) =>
+      guard(async () => {
+        try {
+          return buildCheckoutLink(p, url, list, { ...(straightToCheckout === undefined ? {} : { straightToCheckout }), ...(discountCode ? { discountCode } : {}) }) ?? productPageLink(p, url);
+        } catch (error) {
+          throw new DropInputError((error as Error).message);
+        }
+      }),
+  );
+
+  return server;
+}
+
+export function depsFromEnv(env: NodeJS.ProcessEnv = process.env): ServerDeps {
+  const dataDir = env['PLUGIN_DATA'] || join(homedir(), '.kontour', 'drops');
+  const fixedNow = env['DROPS_TEST_NOW'] ? Date.parse(env['DROPS_TEST_NOW']) : null;
+  const now = fixedNow !== null && Number.isFinite(fixedNow) ? () => fixedNow : Date.now;
+  const loopback = (env['DROPS_TEST_LOOPBACK_ORIGINS'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  return {
+    store: new DropStore(dataDir, now),
+    fetcher: forageFetcher({ userAgent: USER_AGENT, ...(loopback.length ? { testOnlyAllowedLoopbackOrigins: loopback, respectRobots: false, minDelayMs: 1000 } : {}) }),
+    now,
+    agentSlug: env['DROPS_AGENT_SLUG'] || 'drops',
+  };
+}
+
+export async function main(): Promise<void> {
+  const server = createServer(depsFromEnv());
+  await server.connect(new StdioServerTransport());
+}

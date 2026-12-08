@@ -1,0 +1,21 @@
+packages:
+  - packages/*
+  - tooling
+
+# Tooling deps are hoisted so the plugin's sources (at the repo root) resolve
+# them in tests, while the plugin's own package.json stays dependency-free.
+publicHoistPattern:
+  - '*'
+
+# Dependency install scripts are blocked by default. esbuild's postinstall
+# selects its platform binary; bump the pin with the dependency.
+allowBuilds:
+  esbuild@0.28.1: true
+  esbuild@0.28.2: true
+
+# Third-party releases must be at least 24 hours old. Internal releases are exempt.
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - '@kontourai/*'
+
+pmOnFail: ignore
