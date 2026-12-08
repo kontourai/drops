@@ -21823,9 +21823,9 @@ function extractProduct(html, url2, platform2) {
       currency ??= typeof offer["priceCurrency"] === "string" ? offer["priceCurrency"] : null;
       const sku = typeof offer["sku"] === "string" ? offer["sku"] : typeof node2["sku"] === "string" ? node2["sku"] : null;
       const offerUrl = typeof offer["url"] === "string" ? offer["url"] : "";
-      const variantFromUrl = /[?&]variant=(\d+)/.exec(offerUrl)?.[1] ?? null;
+      const variantFromUrl2 = /[?&]variant=(\d+)/.exec(offerUrl)?.[1] ?? null;
       variants.push({
-        id: variantFromUrl ?? sku ?? String(variants.length + 1),
+        id: variantFromUrl2 ?? sku ?? String(variants.length + 1),
         title: typeof offer["name"] === "string" ? offer["name"] : sku ?? "Default",
         available: availabilityOf(offer["availability"]),
         priceMinor: minor(offer["price"]),
@@ -23365,62 +23365,131 @@ function forageFetcher(options) {
 
 // packages/core/src/inspect.ts
 import { createHash as createHash2 } from "node:crypto";
-async function inspectUrl(url2, deps) {
-  const now = deps.now?.() ?? Date.now();
-  const fetched = await deps.fetcher(url2);
-  if (!fetched.ok) return { ok: false, error: fetched.error };
-  const page = fetched.page;
-  const html = page.body;
-  const input = { url: page.url, html, headers: page.headers };
-  const platform2 = detectPlatform(input);
-  const queueSystem2 = detectQueueSystem(input);
-  const notes = [];
-  let product = extractProduct(html, page.url, platform2.value);
-  if (platform2.value === "shopify") {
-    const feedUrl = shopifyProductJsonUrl(page.url);
-    if (feedUrl) {
-      const feed = await deps.fetcher(feedUrl);
-      if (feed.ok && feed.page.status < 400) {
-        product = mergeProducts(product, parseShopifyProductJson(feed.page.body, page.url));
-      } else {
-        notes.push("Shopify product JSON was not readable; variant ids come from the page only.");
-      }
-    }
+var CHALLENGE = /Checking your browser|Verify you are human|Pardon Our Interruption|Access Denied|cf-chl-|challenge-platform|px-captcha|_Incapsula_Resource/i;
+function blockedReason(outcome) {
+  if (!outcome.ok) {
+    const status2 = /\((403|429|503)\)/.exec(outcome.error)?.[1];
+    return status2 ? `The store refused a read from a server (HTTP ${status2}).` : null;
   }
-  const text = visibleText(html);
-  const title = pageTitle(html);
-  const state = classifyPage({ url: page.url, title, text }).state;
-  const times = findDropTimes(html, { now, defaultTimeZone: deps.defaultTimeZone ?? null });
+  const { status, body } = outcome.page;
+  if (status === 403 || status === 429 || status === 503) return `The store refused a read from a server (HTTP ${status}).`;
+  if (status >= 400 && CHALLENGE.test(body.slice(0, 2e4))) return "The store answered with a bot check instead of the page.";
+  if (body.length < 3e4 && /Checking your browser|Verify you are human|Pardon Our Interruption/i.test(body)) return "The store answered with a bot check instead of the page.";
+  return null;
+}
+function variantFromUrl(url2) {
+  try {
+    const id = new URL(url2).searchParams.get("variant");
+    return id && /^\d{1,20}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+function nameFromUrl(url2) {
+  const handle = shopifyHandle(url2);
+  if (!handle) return null;
+  return handle.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 120);
+}
+function browserReadSteps(url2) {
+  const steps = [
+    `browser_open ${url2}, then browser_snapshot. The person approves browser use; one "Allow the Station browser for this session" covers it.`,
+    "If the product has sizes or options, ask the person which one, select it on the page (browser_click), then browser_snapshot again: the address now carries ?variant=<id> on Shopify.",
+    "Call drops_inspect again with url set to the browser's current address and page: { title, text } from the snapshot."
+  ];
+  if (shopifyHandle(url2)) {
+    steps.push(
+      "Optional, if this Project allows browser_evaluate: run `fetch(location.pathname.replace(/\\/$/, '') + '.js').then((r) => r.text())` and pass it as page.productJson for every variant id with its stock."
+    );
+  }
+  return steps;
+}
+function analyzePage(observed, options = {}) {
+  const now = options.now ?? Date.now();
+  const url2 = observed.url;
+  const html = observed.html ?? (observed.text ? `<body>${observed.text.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</body>` : "");
+  const feed = observed.productJson ? parseShopifyProductJson(observed.productJson, url2) : null;
+  const chosen = variantFromUrl(url2);
+  const notes = [];
+  let platform2 = detectPlatform({ url: url2, html, headers: observed.headers ?? {} });
+  if (platform2.value === "unknown") {
+    if (observed.platform && observed.platform !== "unknown") platform2 = { value: observed.platform, evidence: [{ where: "reader", excerpt: `given as ${observed.platform}` }] };
+    else if (feed) platform2 = { value: "shopify", evidence: [{ where: "product-json", excerpt: "Shopify product JSON" }] };
+    else if (chosen && shopifyHandle(url2)) platform2 = { value: "shopify", evidence: [{ where: "url", excerpt: url2.slice(0, 160) }] };
+  }
+  const queueSystem2 = detectQueueSystem({ url: url2, html, headers: observed.headers ?? {} });
+  let product = extractProduct(html, url2, platform2.value);
+  if (feed) product = mergeProducts(product, feed);
+  if (chosen && !product.variants.some((v) => v.id === chosen)) {
+    product = { ...product, variants: [{ id: chosen, title: "Chosen on the store page", available: null, priceMinor: null, sku: null }, ...product.variants] };
+  }
+  if (!product.name) {
+    const guess = observed.title?.split(/\s+[|–—-]\s+/)[0]?.trim() || nameFromUrl(url2);
+    if (guess) product = { ...product, name: guess };
+  }
+  const text = observed.text ?? visibleText(html);
+  const title = observed.title ?? pageTitle(html);
+  const state = classifyPage({ url: url2, title, text }).state;
+  const times = findDropTimes(html, { now, defaultTimeZone: options.defaultTimeZone ?? null });
   const kindGuess = /\b(register|registration|verified fan|presale code|enter the draw|raffle|lottery)\b/i.test(text) ? "registered" : times.length > 0 || queueSystem2 ? "timed-queue" : "restock";
-  const first = product.variants.find((v) => v.available !== false) ?? product.variants[0];
+  const preferred = (chosen ? product.variants.find((v) => v.id === chosen) : void 0) ?? product.variants.find((v) => v.available !== false) ?? product.variants[0];
   let checkoutPreview = null;
-  if (first) {
+  if (preferred) {
     try {
-      checkoutPreview = buildCheckoutLink(platform2.value, page.url, [{ variantId: first.id, quantity: 1 }]);
+      checkoutPreview = buildCheckoutLink(platform2.value, url2, [{ variantId: preferred.id, quantity: 1 }]);
     } catch {
       checkoutPreview = null;
     }
   }
-  if (!checkoutPreview && platform2.value !== "unknown") checkoutPreview = productPageLink(platform2.value, page.url);
+  if (!checkoutPreview && platform2.value !== "unknown") checkoutPreview = productPageLink(platform2.value, url2);
   if (times.length === 0) notes.push("No open time found on the page. Check the store's announcements or social posts.");
-  if (product.variants.length === 0) notes.push("No variant ids found; the page may load them with JavaScript.");
+  if (product.variants.length === 0) {
+    notes.push(platform2.value === "shopify" ? "No variant id yet: pick the size on the store page and use that link (it ends in ?variant=\u2026)." : "No variant ids found; the page may load them with JavaScript.");
+  }
   return {
-    ok: true,
-    report: {
-      url: url2,
-      finalUrl: page.url,
-      status: page.status,
-      title,
-      platform: platform2,
-      queueSystem: queueSystem2,
-      product,
-      pageState: state,
-      times,
-      kindGuess,
-      checkoutPreview,
-      notes
-    }
+    url: options.requestedUrl ?? url2,
+    finalUrl: url2,
+    status: observed.status ?? 200,
+    title,
+    platform: platform2,
+    queueSystem: queueSystem2,
+    product,
+    selectedVariantId: preferred?.id ?? null,
+    pageState: state,
+    times,
+    kindGuess,
+    checkoutPreview,
+    notes
   };
+}
+async function inspectUrl(url2, deps) {
+  const now = deps.now?.() ?? Date.now();
+  const fetched = await deps.fetcher(url2);
+  const refused = blockedReason(fetched);
+  if (refused) {
+    return {
+      ok: false,
+      error: refused,
+      blocked: { blocked: true, message: refused, readInBrowser: browserReadSteps(url2), partial: analyzePage({ url: url2 }, { now, defaultTimeZone: deps.defaultTimeZone ?? null }) }
+    };
+  }
+  if (!fetched.ok) return { ok: false, error: fetched.error };
+  const page = fetched.page;
+  const input = { url: page.url, html: page.body, headers: page.headers };
+  let productJson;
+  const notes = [];
+  if (detectPlatform(input).value === "shopify") {
+    const feedUrl = shopifyProductJsonUrl(page.url);
+    if (feedUrl) {
+      const feed = await deps.fetcher(feedUrl);
+      if (feed.ok && feed.page.status < 400) productJson = feed.page.body;
+      else notes.push("Shopify product JSON was not readable; variant ids come from the page only.");
+    }
+  }
+  const report = analyzePage(
+    { url: page.url, html: page.body, headers: page.headers, status: page.status, ...productJson ? { productJson } : {} },
+    { now, defaultTimeZone: deps.defaultTimeZone ?? null, requestedUrl: url2 }
+  );
+  return { ok: true, report: { ...report, notes: [...notes, ...report.notes] } };
 }
 function summarizeCheck(result, previous, nowIso) {
   if (!result.ok) {
@@ -23637,20 +23706,21 @@ var DropStore = class {
 };
 
 // server/src/plan-jobs.ts
+var BLOCKED = "If drops_check answers blocked, the store refuses servers: follow its readInBrowser steps with the Station browser and call drops_check again with url and page.";
 var RULES2 = "Rules: never add to cart, check out, reload a waiting room, open a second session, or solve a site check. The person does those. Keep messages to one or two short sentences.";
 function promptFor(drop, trigger) {
   const ref = `drop "${drop.name}" (id ${drop.id})`;
   switch (trigger.purpose) {
     case "remind":
-      return `Drops reminder for ${ref}. Call drops_check with the id. Tell the person when it opens (local time) and list any readiness items that are not ready, briefly. If the open time moved, say so and call drops_plan so the person can reschedule. ${RULES2}`;
+      return `Drops reminder for ${ref}. Call drops_check with the id. Tell the person when it opens (local time) and list any readiness items that are not ready, briefly. ${BLOCKED} If the open time moved, say so and call drops_plan so the person can reschedule. ${RULES2}`;
     case "preflight":
-      return `Drops pre-flight for ${ref}. Call drops_get, then drops_check. Ask the person to confirm each readiness item that is not "ready" (signed in, card verified, address, 2FA device) and record answers with drops_readiness. ${RULES2}`;
+      return `Drops pre-flight for ${ref}. Call drops_get, then drops_check. ${BLOCKED} Ask the person to confirm each readiness item that is not "ready" (signed in, card verified, address, 2FA device) and record answers with drops_readiness. ${RULES2}`;
     case "open-session":
       return `Drops: open the page for ${ref} now. Use browser_open with ${drop.url} (the person approves Station browser use; ask them to choose "Allow the Station browser for this session"). Then browser_snapshot and pass its URL and text to drops_read_page with the id. Tell the person the page is open in the Browser pane and to stay in that session. If browser use is declined, send the person the link and ask them to open it in the Browser pane now. ${RULES2}`;
     case "confirm-queue":
       return `Drops: ${ref} opens now. Watch the open Browser pane tab: every 30-60 seconds take browser_snapshot and call drops_read_page with the id. When personsTurn is true, alert the person at once with the headline${drop.checkout ? ` and offer the cart link ${drop.checkout.url}` : ""}, then stop. Stop after 45 minutes or if the page says sold out, and say what happened. ${RULES2}`;
     default:
-      return `Drops: check ${ref} with drops_check and report only changes. ${RULES2}`;
+      return `Drops: check ${ref} with drops_check and report only changes. ${BLOCKED} ${RULES2}`;
   }
 }
 function jobsFor(drop, agent, now) {
@@ -23664,7 +23734,7 @@ function jobsFor(drop, agent, now) {
         displayName: `Drops: watch ${drop.name}`,
         agent,
         schedule: { kind: "every", everyMs: minutes * 6e4 },
-        prompt: `Drops restock watch for drop "${drop.name}" (id ${drop.id}). Call drops_check with the id. If changes includes "available", alert the person now with the product name${drop.checkout ? ` and the cart link ${drop.checkout.url}` : ""}. If changes is empty, end without a message. ${RULES2}`,
+        prompt: `Drops restock watch for drop "${drop.name}" (id ${drop.id}). Call drops_check with the id. ${BLOCKED} If changes includes "available", alert the person now with the product name${drop.checkout ? ` and the cart link ${drop.checkout.url}` : ""}. If changes is empty, end without a message. ${RULES2}`,
         notifyStart: false
       }
     ];
@@ -23687,6 +23757,12 @@ var platform = _enum(["shopify", "woocommerce", "bigcommerce", "salesforce-comme
 var queueSystem = _enum(["queue-it", "cloudflare-waiting-room", "akamai-visitor-prioritization", "unknown"]);
 var items = array(object({ variantId: string2().describe("Variant id from drops_inspect"), quantity: number2().int().min(1).max(99) })).max(10);
 var channel = _enum(["push", "sound", "inbox"]);
+var observedPage = object({
+  title: string2().max(400).optional(),
+  text: string2().max(2e5).optional().describe("browser_snapshot outline or visible text"),
+  html: string2().max(2e6).optional(),
+  productJson: string2().max(1e6).optional().describe("Shopify /products/<handle>.js body read in the browser")
+}).describe("What the Station browser showed for this page; nothing is fetched when this is given");
 function ok(data) {
   return { content: [{ type: "text", text: JSON.stringify(data, null, 1) }], structuredContent: { result: data } };
 }
@@ -23725,16 +23801,19 @@ function createServer(deps) {
   server.registerTool(
     "drops_inspect",
     {
-      description: "Read a product or release page once (read-only). Returns the store platform, any waiting-room system, product name, variants with their ids and stock, candidate open times with the quote each came from, a guess at how it sells, and a cart-link preview. Use it before drops_add.",
+      description: "Read a product or release page (read-only). Returns the store platform, any waiting-room system, product name, variants with their ids and stock, candidate open times with the quote each came from, a guess at how it sells, and a cart-link preview. Use it before drops_add. Many stores refuse servers: then the result is {blocked, readInBrowser, partial}; follow readInBrowser with the Station browser and call drops_inspect again with page set to what the browser showed (nothing is fetched then).",
       inputSchema: object({
-        url: string2().url(),
-        timeZone: string2().optional().describe("Zone for times the page states without one, e.g. America/New_York or ET")
+        url: string2().url().describe("The page, or the browser's current address (it may carry ?variant=<id>)"),
+        timeZone: string2().optional().describe("Zone for times the page states without one, e.g. America/New_York or ET"),
+        page: observedPage.optional()
       }),
       annotations: { readOnlyHint: true, openWorldHint: true }
     },
-    async ({ url: url2, timeZone }) => {
+    async ({ url: url2, timeZone, page }) => {
+      if (page) return ok(analyzePage({ url: url2, ...page }, { now: now(), defaultTimeZone: timeZone ?? null }));
       const result = await inspectUrl(url2, { fetcher, now, defaultTimeZone: timeZone ?? null });
-      return result.ok ? ok(result.report) : fail2(`Could not read the page: ${result.error}`);
+      if (result.ok) return ok(result.report);
+      return result.blocked ? ok(result.blocked) : fail2(`Could not read the page: ${result.error}`);
     }
   );
   server.registerTool(
@@ -23761,8 +23840,8 @@ function createServer(deps) {
       let filled = input;
       if (!input.platform || !input.name) {
         const result = await inspectUrl(input.url, { fetcher, now, defaultTimeZone: input.timeZone ?? null });
-        if (result.ok) {
-          const r = result.report;
+        const r = result.ok ? result.report : result.blocked?.partial;
+        if (r) {
           filled = {
             ...input,
             platform: input.platform ?? r.platform.value,
@@ -23817,14 +23896,17 @@ function createServer(deps) {
   server.registerTool(
     "drops_check",
     {
-      description: "Look at a drop's page now (one polite request, two on Shopify) and compare with the last look. Returns what changed (back in stock, open time moved, sold out) and records it. Tell the person only when changes is non-empty.",
-      inputSchema: object({ id: string2() }),
+      description: "Look at a drop's page now (one polite request, two on Shopify) and compare with the last look. Returns what changed (back in stock, open time moved, sold out) and records it. Tell the person only when changes is non-empty. If the store refuses servers the result has blocked and readInBrowser: read the page in the Station browser and call drops_check again with page.",
+      inputSchema: object({ id: string2(), url: string2().url().optional().describe("The browser's current address, with page"), page: observedPage.optional() }),
       annotations: { openWorldHint: true }
     },
-    async ({ id }) => guard(async () => {
+    async ({ id, url: url2, page }) => guard(async () => {
       const drop = await store.get(id);
       if (!drop) throw new DropInputError(`No drop with id "${id}".`);
-      const result = await inspectUrl(drop.url, { fetcher, now, defaultTimeZone: drop.timeZone });
+      const result = page ? { ok: true, report: analyzePage({ url: url2 ?? drop.url, ...page }, { now: now(), defaultTimeZone: drop.timeZone }) } : await inspectUrl(drop.url, { fetcher, now, defaultTimeZone: drop.timeZone });
+      if (!result.ok && result.blocked) {
+        return { blocked: true, message: result.blocked.message, readInBrowser: result.blocked.readInBrowser, checkoutUrl: drop.checkout?.url ?? null };
+      }
       const { summary, changes } = summarizeCheck(result, drop.lastCheck, new Date(now()).toISOString());
       await store.setCheck(id, summary);
       for (const change of changes) {

@@ -5,10 +5,10 @@
 //
 //   STATION_URL=http://127.0.0.1:3462 STATION_TOKEN=... node scripts/station-smoke.mjs
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { stagePlugin } from './stage.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const base = process.env.STATION_URL;
 const token = process.env.STATION_TOKEN;
@@ -16,7 +16,6 @@ if (!base || !token) {
   console.error('Set STATION_URL and STATION_TOKEN for an isolated Station.');
   process.exit(2);
 }
-const root = fileURLToPath(new URL('..', import.meta.url));
 const TOOL = 'agent-plugin-ee4b22c88ecfb78ecd25849a_';
 const AGENT = 'drops';
 
@@ -38,10 +37,7 @@ const tool = async (name, args) => (await api('POST', `/agents/${encodeURICompon
 
 const stage = mkdtempSync(join(tmpdir(), 'drops-source-'));
 try {
-  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  for (const entry of [...pkg.files, 'package.json', 'tsconfig.json', 'types']) {
-    if (existsSync(join(root, entry))) cpSync(join(root, entry), join(stage, entry), { recursive: true });
-  }
+  stagePlugin(stage);
 
   const preview = await api('POST', '/plugins/preview', { source: stage });
   assert.equal(preview.valid, true, JSON.stringify(preview).slice(0, 600));

@@ -11,6 +11,7 @@ description: Set up a limited release (sneaker drop, ticket presale, restock) in
    - `product.variants`: match the person's size or option to a variant `id`. Ask if it is ambiguous.
    - `times`: the first candidate is the best. Quote its `evidence.excerpt` back to the person.
    - `kindGuess`: `timed-queue`, `registered` (presale/draw needing sign-up) or `restock`.
+   - **`blocked`?** The store refuses servers (common on Shopify). Follow `readInBrowser`: `browser_open` the page and `browser_snapshot` it. Ask the person for their size, select it (`browser_click`) and snapshot again so the address carries `?variant=<id>`. Then call `drops_inspect` with `url` set to the browser's address and `page: { title, text }`. Nothing is fetched then.
 3. **No time on the page?** Look for the store's announcement (release calendar, newsroom, official social post). Say where the time came from. Never guess one.
 4. **Save it.** Call `drops_add` with `url`, `kind`, `opensAt` (ISO, or `YYYY-MM-DDTHH:mm` plus `timeZone`), and `items` (`[{variantId, quantity}]`). The answer includes the checklist and the cart link.
 5. **Schedule it.** Call `drops_plan` and create each job with `station-control_add_job`, passing `name`, `displayName`, `agent`, `schedule` and `prompt` unchanged.

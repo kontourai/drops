@@ -33,6 +33,9 @@ beforeAll(async () => {
     if (req.url === '/products/runner-9-dune') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-shopid': '123' });
       res.end(fixture('shopify-product.html'));
+    } else if (req.url?.startsWith('/products/guarded-shoe')) {
+      res.writeHead(429, { 'content-type': 'text/html' });
+      res.end('<html><body>Too many requests</body></html>');
     } else if (req.url === '/products/runner-9-dune.js') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(productJson));
@@ -152,6 +155,33 @@ test('a restock watch reports the change from sold out to in stock, once', async
   expect(back.checkoutUrl).toBe(`${origin}/cart/4403:1?storefront=true`);
   expect((await call('drops_check', { id: drop.id })).changes).toEqual([]);
   expect((await call('drops_get', { id: drop.id })).status).toBe('live');
+});
+
+test('a store that refuses servers: blocked with browser steps, then read from what the browser showed', async () => {
+  const url = `${origin}/products/guarded-shoe`;
+  const blocked = await call('drops_inspect', { url });
+  expect(blocked).toMatchObject({ blocked: true, message: expect.stringContaining('429') });
+  expect(blocked.readInBrowser[0]).toBe(`browser_open ${url}, then browser_snapshot. The person approves browser use; one "Allow the Station browser for this session" covers it.`);
+  expect(blocked.partial.product.name).toBe('Guarded Shoe');
+
+  const fetchedBefore = requests.length;
+  const seen = await call('drops_inspect', {
+    url: `${url}?variant=7788`,
+    timeZone: 'ET',
+    page: { title: 'Guarded Shoe – Example', text: fixture('shopify-snapshot.txt') },
+  });
+  expect(requests.length).toBe(fetchedBefore);
+  expect(seen).toMatchObject({ selectedVariantId: '7788', platform: { value: 'shopify' }, kindGuess: 'timed-queue' });
+  expect(seen.times[0].at).toBe('2026-12-12T15:00:00.000Z');
+  expect(seen.checkoutPreview.url).toBe(`${origin}/cart/7788:1?storefront=true`);
+
+  const { drop } = await call('drops_add', { url: `${url}?variant=7788`, kind: 'restock', items: [{ variantId: '7788', quantity: 1 }] });
+  expect(drop).toMatchObject({ name: 'Guarded Shoe', platform: 'shopify' });
+  const check = await call('drops_check', { id: drop.id });
+  expect(check).toMatchObject({ blocked: true, checkoutUrl: `${origin}/cart/7788:1?storefront=true` });
+  const fromBrowser = await call('drops_check', { id: drop.id, url, page: { text: '- heading "Guarded Shoe"\n- button "Add to cart"' } });
+  expect(fromBrowser.summary.error).toBeNull();
+  await call('drops_remove', { id: drop.id });
 });
 
 test('bad input is refused with a message and nothing is fetched or saved', async () => {

@@ -27,7 +27,8 @@
   "scripts": {
     "build": "cd tooling && npm run build",
     "typecheck": "cd tooling && npm run typecheck",
-    "test": "cd tooling && npm test"
+    "test": "cd tooling && npm test",
+    "package": "node scripts/stage.mjs"
   },
   "peerDependencies": {
     "@kontourai/station-sdk": "*",

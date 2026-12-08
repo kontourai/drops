@@ -87,6 +87,10 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
         <AddDrop
           api={api}
           onClose={() => setAdding(false)}
+          onAskAgent={(url) => {
+            setAdding(false);
+            sendToChat(`Set up a drop: ${url}. The store refuses server reads, so read it in the Station browser.`);
+          }}
           onSaved={(id) => {
             void refresh(id);
           }}

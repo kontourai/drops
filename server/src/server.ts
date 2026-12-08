@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import {
+  analyzePage,
   buildCheckoutLink,
   classifyPage,
   type Drop,
@@ -12,6 +13,7 @@ import {
   forageFetcher,
   formatInZone,
   inspectUrl,
+  type InspectResult,
   type PageFetcher,
   pollIntervalMinutes,
   productPageLink,
@@ -34,6 +36,15 @@ const platform = z.enum(['shopify', 'woocommerce', 'bigcommerce', 'salesforce-co
 const queueSystem = z.enum(['queue-it', 'cloudflare-waiting-room', 'akamai-visitor-prioritization', 'unknown']);
 const items = z.array(z.object({ variantId: z.string().describe('Variant id from drops_inspect'), quantity: z.number().int().min(1).max(99) })).max(10);
 const channel = z.enum(['push', 'sound', 'inbox']);
+/** What a browser showed: pass it instead of letting Drops fetch the page. */
+const observedPage = z
+  .object({
+    title: z.string().max(400).optional(),
+    text: z.string().max(200_000).optional().describe('browser_snapshot outline or visible text'),
+    html: z.string().max(2_000_000).optional(),
+    productJson: z.string().max(1_000_000).optional().describe("Shopify /products/<handle>.js body read in the browser"),
+  })
+  .describe('What the Station browser showed for this page; nothing is fetched when this is given');
 
 function ok(data: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 1) }], structuredContent: { result: data } as Record<string, unknown> };
@@ -85,16 +96,19 @@ export function createServer(deps: ServerDeps): McpServer {
     'drops_inspect',
     {
       description:
-        'Read a product or release page once (read-only). Returns the store platform, any waiting-room system, product name, variants with their ids and stock, candidate open times with the quote each came from, a guess at how it sells, and a cart-link preview. Use it before drops_add.',
+        'Read a product or release page (read-only). Returns the store platform, any waiting-room system, product name, variants with their ids and stock, candidate open times with the quote each came from, a guess at how it sells, and a cart-link preview. Use it before drops_add. Many stores refuse servers: then the result is {blocked, readInBrowser, partial}; follow readInBrowser with the Station browser and call drops_inspect again with page set to what the browser showed (nothing is fetched then).',
       inputSchema: z.object({
-        url: z.string().url(),
+        url: z.string().url().describe("The page, or the browser's current address (it may carry ?variant=<id>)"),
         timeZone: z.string().optional().describe('Zone for times the page states without one, e.g. America/New_York or ET'),
+        page: observedPage.optional(),
       }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async ({ url, timeZone }) => {
+    async ({ url, timeZone, page }) => {
+      if (page) return ok(analyzePage({ url, ...page }, { now: now(), defaultTimeZone: timeZone ?? null }));
       const result = await inspectUrl(url, { fetcher, now, defaultTimeZone: timeZone ?? null });
-      return result.ok ? ok(result.report) : fail(`Could not read the page: ${result.error}`);
+      if (result.ok) return ok(result.report);
+      return result.blocked ? ok(result.blocked) : fail(`Could not read the page: ${result.error}`);
     },
   );
 
@@ -124,8 +138,8 @@ export function createServer(deps: ServerDeps): McpServer {
         let filled = input;
         if (!input.platform || !input.name) {
           const result = await inspectUrl(input.url, { fetcher, now, defaultTimeZone: input.timeZone ?? null });
-          if (result.ok) {
-            const r = result.report;
+          const r = result.ok ? result.report : result.blocked?.partial;
+          if (r) {
             filled = {
               ...input,
               platform: input.platform ?? r.platform.value,
@@ -186,15 +200,20 @@ export function createServer(deps: ServerDeps): McpServer {
     'drops_check',
     {
       description:
-        'Look at a drop\'s page now (one polite request, two on Shopify) and compare with the last look. Returns what changed (back in stock, open time moved, sold out) and records it. Tell the person only when changes is non-empty.',
-      inputSchema: z.object({ id: z.string() }),
+        "Look at a drop's page now (one polite request, two on Shopify) and compare with the last look. Returns what changed (back in stock, open time moved, sold out) and records it. Tell the person only when changes is non-empty. If the store refuses servers the result has blocked and readInBrowser: read the page in the Station browser and call drops_check again with page.",
+      inputSchema: z.object({ id: z.string(), url: z.string().url().optional().describe("The browser's current address, with page"), page: observedPage.optional() }),
       annotations: { openWorldHint: true },
     },
-    async ({ id }) =>
+    async ({ id, url, page }) =>
       guard(async () => {
         const drop = await store.get(id);
         if (!drop) throw new DropInputError(`No drop with id "${id}".`);
-        const result = await inspectUrl(drop.url, { fetcher, now, defaultTimeZone: drop.timeZone });
+        const result: InspectResult = page
+          ? { ok: true, report: analyzePage({ url: url ?? drop.url, ...page }, { now: now(), defaultTimeZone: drop.timeZone }) }
+          : await inspectUrl(drop.url, { fetcher, now, defaultTimeZone: drop.timeZone });
+        if (!result.ok && result.blocked) {
+          return { blocked: true, message: result.blocked.message, readInBrowser: result.blocked.readInBrowser, checkoutUrl: drop.checkout?.url ?? null };
+        }
         const { summary, changes } = summarizeCheck(result, drop.lastCheck, new Date(now()).toISOString());
         await store.setCheck(id, summary);
         for (const change of changes) {

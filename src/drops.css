@@ -106,3 +106,14 @@
   .drops-hero { grid-row: auto; }
   .drops-phases { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+.drops-blocked { display: grid; gap: 12px; }
+.drops-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.drops-choice {
+  display: grid; gap: 4px; text-align: left; padding: 14px; cursor: pointer;
+  border: 1px solid var(--k-border, #d9d9de); border-radius: 10px;
+  background: var(--k-surface, #fff); color: inherit; font: inherit;
+}
+.drops-choice:hover, .drops-choice:focus-visible { border-color: var(--k-accent, #4f5bd5); }
+.drops-choice small, .drops-field small { color: var(--k-muted, #6b6b76); }
+.drops-ok { color: var(--k-success, #1d7a46) !important; }

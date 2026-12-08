@@ -7,7 +7,7 @@ import { host } from './stubs/station-sdk';
 import { jobs as createdJobs } from './stubs/station-sdk-client';
 import { materializeDrop } from '../packages/core/src/store';
 import type { Drop } from '../packages/core/src/types';
-import type { InspectReport } from '../packages/core/src/inspect';
+import { inspectUrl, type InspectReport } from '../packages/core/src/inspect';
 
 const NOW = Date.parse('2026-12-08T17:00:00Z');
 
@@ -25,6 +25,7 @@ const report: InspectReport = {
       { id: '4402', title: '9.5', available: false, priceMinor: 18000, sku: null },
     ],
   },
+  selectedVariantId: '4401',
   pageState: 'not-yet',
   times: [{ at: '2026-12-12T15:00:00.000Z', epochMs: Date.parse('2026-12-12T15:00:00.000Z'), basis: 'json-ld', confidence: 0.95, evidence: { where: 'json-ld', excerpt: 'availabilityStarts: 2026-12-12T10:00:00-05:00' }, timeZone: 'America/New_York' }],
   kindGuess: 'timed-queue',
@@ -99,6 +100,45 @@ test('guided add: paste a URL, pick size and time, save; the plan is scheduled a
   expect(screen.getAllByText('3d 22h').length).toBeGreaterThan(0);
   expect(screen.getByRole('link', { name: 'Open filled cart' })).toHaveProperty('href', 'https://shop.example.com/cart/4402:1?storefront=true');
   expect(within(screen.getByRole('list', { name: 'Progress' })).getByText('Watch').closest('li')).toHaveProperty('ariaCurrent', 'step');
+});
+
+test('a store that refuses servers: choose the agent, or fill it in with a link that names the size', async () => {
+  const { api, calls } = fakeApi();
+  const refused = await inspectUrl('https://shop.example.com/products/runner-9-dune', {
+    fetcher: async () => ({ ok: false, error: 'http-error (429): HTTP 429 from https://shop.example.com/products/runner-9-dune' }),
+    now: () => NOW,
+  });
+  if (refused.ok || !refused.blocked) throw new Error('expected a blocked read');
+  api.inspect = async () => refused.blocked!;
+  render(<DropsWorkspace api={api} now={() => NOW} />);
+  await screen.findByText('Nothing to watch yet.');
+
+  const lookUp = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Add drop' }));
+    fireEvent.change(screen.getByLabelText('Product or release page'), { target: { value: 'https://shop.example.com/products/runner-9-dune' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Look up' }));
+    await screen.findByText('This store only shows its pages to a browser.');
+  };
+
+  await lookUp();
+  fireEvent.click(screen.getByRole('button', { name: /Let the agent read it/ }));
+  expect(host.chats.at(-1)).toEqual({ agent: 'drops:drops', message: expect.stringContaining('Set up a drop: https://shop.example.com/products/runner-9-dune') });
+  expect(screen.queryByText('This store only shows its pages to a browser.')).toBeNull();
+
+  await lookUp();
+  fireEvent.click(screen.getByRole('button', { name: /Fill it in myself/ }));
+  fireEvent.change(screen.getByLabelText('Store link with your size picked'), { target: { value: 'https://shop.example.com/products/runner-9-dune?variant=4402' } });
+  expect(screen.getByText('Variant 4402 · cart link ready')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Open time'), { target: { value: '2026-12-12T10:00' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save and schedule' }));
+  await screen.findByText(/is set\./);
+  expect(calls.find((c) => c.op === 'add')?.args).toMatchObject({
+    name: 'Runner 9 Dune',
+    kind: 'timed-queue',
+    opensAt: '2026-12-12T10:00',
+    items: [{ variantId: '4402', quantity: 1 }],
+    platform: 'shopify',
+  });
 });
 
 test('readiness chips cycle with one click and the agent box hands off to chat', async () => {

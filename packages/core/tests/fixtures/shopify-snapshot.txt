@@ -1,0 +1,17 @@
+- banner
+  - link "Example Supply" [ref=e1]
+  - navigation "Main"
+    - link "New" [ref=e2]
+    - link "Footwear" [ref=e3]
+- main
+  - img "Runner 9 Dune, side view" [ref=e4]
+  - heading "Runner 9 \"Dune\"" [ref=e5] level=1
+  - StaticText "$180.00"
+  - StaticText "Drops Saturday, December 12 at 10 AM ET. Online only, limit one per customer."
+  - group "Size"
+    - radio "9" [ref=e6]
+    - radio "9.5" [ref=e7] checked
+    - radio "10" [ref=e8]
+  - button "Coming soon" [ref=e9] disabled
+- contentinfo
+  - link "Shipping" [ref=e10]

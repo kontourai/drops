@@ -1,7 +1,7 @@
 import { callTool } from '@kontourai/station-sdk';
 import { createJob } from '@kontourai/station-sdk/client';
 import type { CartItem, Drop, DropKind, NotifyChannel, ReadinessState } from '../packages/core/src/types.js';
-import type { InspectReport } from '../packages/core/src/inspect.js';
+import type { BlockedRead, InspectReport } from '../packages/core/src/inspect.js';
 
 /** The plugin's agent as chat hooks name it: `<plugin>:<agent>`. */
 export const AGENT = 'drops:drops';
@@ -49,7 +49,8 @@ export interface PlannedJob {
 export interface DropsApi {
   list(): Promise<DropBrief[]>;
   get(id: string): Promise<Drop>;
-  inspect(url: string, timeZone?: string): Promise<InspectReport>;
+  /** A report, or `blocked` when the store refuses servers (read it in the browser instead). */
+  inspect(url: string, timeZone?: string): Promise<InspectReport | BlockedRead>;
   add(input: AddInput): Promise<{ drop: Drop }>;
   remove(id: string): Promise<{ removed: boolean }>;
   check(id: string): Promise<{ changes: { kind: string; note: string }[] }>;

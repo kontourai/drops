@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { inspectUrl, summarizeCheck } from '../../dist/index.js';
+import { analyzePage, inspectUrl, summarizeCheck } from '../../dist/index.js';
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8');
 const NOW = Date.parse('2026-12-08T17:00:00Z');
@@ -71,4 +71,49 @@ test('summarizeCheck reports a restock as the change worth telling someone', asy
   const failed = summarizeCheck({ ok: false, error: 'timeout: slow' }, back.summary, '2026-12-08T17:30:00.000Z');
   assert.equal(failed.summary.available, true, 'a failed look keeps the last known state');
   assert.deepEqual(failed.changes.map((c) => c.kind), ['error']);
+});
+
+test('a store that refuses servers is reported as blocked, with browser steps and what the URL says', async () => {
+  const url = 'https://shop.example.com/products/runner-9-dune?variant=4402';
+  for (const fetcher of [
+    async () => ({ ok: false, error: 'http-error (429): HTTP 429 from https://shop.example.com/products/runner-9-dune' }),
+    async (u) => ({ ok: true, page: { url: u, status: 200, headers: {}, body: '<html><title>Just a moment</title><body>Checking your browser before accessing</body></html>' } }),
+  ]) {
+    const result = await inspectUrl(url, { fetcher, now: () => NOW });
+    assert.equal(result.ok, false);
+    assert.ok(result.blocked, result.error);
+    assert.match(result.blocked.readInBrowser[0], /^browser_open https:\/\/shop\.example\.com/);
+    assert.ok(result.blocked.readInBrowser.some((s) => s.includes('?variant=')));
+    const partial = result.blocked.partial;
+    assert.equal(partial.product.name, 'Runner 9 Dune');
+    assert.equal(partial.selectedVariantId, '4402');
+    assert.equal(partial.platform.value, 'shopify');
+    assert.equal(partial.checkoutPreview.url, 'https://shop.example.com/cart/4402:1?storefront=true');
+  }
+  // An ordinary 404 is an error, not a block.
+  const missing = await inspectUrl(url, { fetcher: async () => ({ ok: false, error: 'http-error (404): gone' }), now: () => NOW });
+  assert.equal(missing.blocked, undefined);
+});
+
+test('what a browser showed is enough: outline text for time, title and state; the URL for the variant', () => {
+  const report = analyzePage(
+    { url: 'https://shop.example.com/products/runner-9-dune?variant=4402', title: 'Runner 9 "Dune" – Example Supply', text: fixture('shopify-snapshot.txt') },
+    { now: NOW, defaultTimeZone: 'America/New_York' },
+  );
+  assert.equal(report.platform.value, 'shopify');
+  assert.equal(report.product.name, 'Runner 9 "Dune"');
+  assert.equal(report.selectedVariantId, '4402');
+  assert.equal(report.times[0]?.at, '2026-12-12T15:00:00.000Z');
+  assert.equal(report.kindGuess, 'timed-queue');
+  assert.equal(report.checkoutPreview.url, 'https://shop.example.com/cart/4402:1?storefront=true');
+
+  // With the product JSON (read in the browser), every variant and its stock is known.
+  const full = analyzePage(
+    { url: 'https://shop.example.com/products/runner-9-dune', text: fixture('shopify-snapshot.txt'), productJson: fixture('shopify-product.js.json') },
+    { now: NOW },
+  );
+  assert.deepEqual(full.product.variants.map((v) => v.id), ['4401', '4402', '4403']);
+  // Page text with a tag-like string stays text.
+  const odd = analyzePage({ url: 'https://x.example/p', text: 'Opens <script>alert(1)</script> December 12 at 10 AM ET' }, { now: NOW });
+  assert.equal(odd.times[0]?.at, '2026-12-12T15:00:00.000Z');
 });

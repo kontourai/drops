@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from 'react';
-import type { InspectReport } from '../packages/core/src/inspect.js';
+import type { BlockedRead, InspectReport } from '../packages/core/src/inspect.js';
 import type { DropKind } from '../packages/core/src/types.js';
 import type { DropsApi } from './api.js';
 import { KIND_LABEL, money, whenLabel } from './view.js';
@@ -16,9 +16,14 @@ const ZONES = [
   ['Australia/Sydney', 'Sydney'],
 ] as const;
 
-type Step = { at: 'url' } | { at: 'pick'; report: InspectReport } | { at: 'done'; name: string; scheduled: number; total: number };
+type Step = { at: 'url' } | { at: 'blocked'; blocked: BlockedRead } | { at: 'pick'; report: InspectReport } | { at: 'done'; name: string; scheduled: number; total: number };
 
-export function AddDrop({ api, onClose, onSaved }: { api: DropsApi; onClose: () => void; onSaved: (id: string) => void }) {
+/** Shopify (and others) put the chosen variant in the link: `?variant=<id>`. */
+function variantInLink(link: string): string | null {
+  return /[?&]variant=(\d{1,20})\b/.exec(link)?.[1] ?? null;
+}
+
+export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; onClose: () => void; onSaved: (id: string) => void; onAskAgent: (url: string) => void }) {
   const [step, setStep] = useState<Step>({ at: 'url' });
   const [url, setUrl] = useState('');
   const [zone, setZone] = useState('');
@@ -30,17 +35,25 @@ export function AddDrop({ api, onClose, onSaved }: { api: DropsApi; onClose: () 
   const [customTime, setCustomTime] = useState('');
   const [kind, setKind] = useState<DropKind>('timed-queue');
   const [lead, setLead] = useState(10);
+  const [sizeLink, setSizeLink] = useState('');
+
+  /** A blocked read knows nothing about how it sells; a set time is the common case. */
+  function pick(report: InspectReport, guessed = true) {
+    const k = guessed ? report.kindGuess : 'timed-queue';
+    setKind(k);
+    setVariant(report.selectedVariantId ?? report.product.variants[0]?.id ?? null);
+    setTime(report.times[0]?.at ?? (k === 'restock' ? '' : 'custom'));
+    setStep({ at: 'pick', report });
+  }
 
   async function lookUp(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const report = await api.inspect(url.trim(), zone || undefined);
-      setKind(report.kindGuess);
-      setVariant(report.product.variants.find((v) => v.available !== false)?.id ?? report.product.variants[0]?.id ?? null);
-      setTime(report.times[0]?.at ?? (report.kindGuess === 'restock' ? '' : 'custom'));
-      setStep({ at: 'pick', report });
+      const result = await api.inspect(url.trim(), zone || undefined);
+      if ('blocked' in result) setStep({ at: 'blocked', blocked: result });
+      else pick(result);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -64,7 +77,8 @@ export function AddDrop({ api, onClose, onSaved }: { api: DropsApi; onClose: () 
         ...(time !== 'custom' && report.times.find((t) => t.at === time)?.timeZone ? { timeZone: report.times.find((t) => t.at === time)!.timeZone! } : {}),
         leadMinutes: lead,
         items: variant ? [{ variantId: variant, quantity }] : [],
-        platform: report.platform.value,
+        // A `?variant=` link on a /products/ page is Shopify's convention.
+        platform: report.platform.value === 'unknown' && sizeLink && variantInLink(sizeLink) && /\/products\//.test(report.finalUrl) ? 'shopify' : report.platform.value,
         ...(report.queueSystem ? { queueSystem: report.queueSystem.value } : {}),
       });
       const { jobs } = await api.plan(drop.id);
@@ -106,6 +120,23 @@ export function AddDrop({ api, onClose, onSaved }: { api: DropsApi; onClose: () 
         </form>
       )}
 
+      {step.at === 'blocked' && (
+        <div className="drops-blocked">
+          <p><strong>This store only shows its pages to a browser.</strong> Read it in yours:</p>
+          <div className="drops-choices">
+            <button type="button" className="drops-choice" onClick={() => onAskAgent(url.trim())}>
+              <strong>Let the agent read it</strong>
+              <small>Opens it in the Browser pane, finds the time and your size</small>
+            </button>
+            <button type="button" className="drops-choice" onClick={() => pick(step.blocked.partial, false)}>
+              <strong>Fill it in myself</strong>
+              <small>Pick your size on the store page, then paste that link</small>
+            </button>
+          </div>
+          <button type="button" className="drops-ghost" onClick={() => setStep({ at: 'url' })}>Back</button>
+        </div>
+      )}
+
       {step.at === 'pick' && (
         <div className="drops-pick">
           <div className="drops-found">
@@ -132,7 +163,25 @@ export function AddDrop({ api, onClose, onSaved }: { api: DropsApi; onClose: () 
             </div>
           </fieldset>
 
-          {step.report.product.variants.length > 0 && (
+          {step.report.product.variants.length <= 1 && (step.report.platform.value === 'shopify' || /\/products\//.test(step.report.finalUrl)) && (
+            <label className="drops-field">
+              Store link with your size picked
+              <input
+                aria-label="Store link with your size picked"
+                type="url"
+                placeholder="…/products/…?variant=…"
+                value={sizeLink}
+                onChange={(e) => {
+                  setSizeLink(e.target.value);
+                  const id = variantInLink(e.target.value);
+                  if (id) setVariant(id);
+                }}
+              />
+              <small className={variant ? 'drops-ok' : 'drops-muted'}>{variant ? `Variant ${variant} · cart link ready` : 'Pick your size on the store page, then copy its address'}</small>
+            </label>
+          )}
+
+          {step.report.product.variants.length > 1 && (
             <fieldset>
               <legend>What to buy</legend>
               <div className="drops-variants">
