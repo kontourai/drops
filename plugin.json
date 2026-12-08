@@ -21,7 +21,7 @@
           "rendererId": "renderer:plugin%3Adrops:plugin-component:drops-workspace",
           "renderer": { "kind": "plugin-component", "name": "drops-workspace" },
           "placement": { "supportedRegions": ["primary"], "preferredRegion": "primary" },
-          "modes": [{ "id": "default", "contextRequirement": { "project": true } }],
+          "modes": [{ "id": "default" }],
           "provenance": { "origin": "plugin", "pluginId": "drops" },
           "lifecycle": { "stage": "stable" }
         }

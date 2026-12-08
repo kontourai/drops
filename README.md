@@ -86,12 +86,15 @@ npm run package   # writes out/station-drops: only what Station installs
 Then in Station go to **Apps › Library › Install plugin**, paste the
 `out/station-drops` path, review and install. Then:
 
-1. **Open the pane.** A plugin pane lives in a project: open a project, and under
+1. **Open it.** With the **Plugin apps** Feature Preview on, open
+   **Apps › Library › Drops** and choose **Add to my apps** beside the Drops
+   pane. Drops gets its own row under **Apps** in the sidebar, with no project
+   needed. On a Station without that preview, open a project and under
    **Workspace views** choose **+ Add pane › Drops**.
 2. **Pick the agent's engine.** If Station shows *Agent "Drops" needs setup*,
    open **Agents › Drops** and choose an engine you have (Claude Code, Codex
-   or a Station model connection). A later Drops update currently resets this
-   choice, so set it again after updating.
+   or a Station model connection). Stations built after 8 December 2026 keep
+   this choice when Drops updates; older ones reset it.
 
 ## Develop
 

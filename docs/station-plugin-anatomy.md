@@ -160,12 +160,16 @@ install does.
 
 ## 9. What a person does after installing
 
-- **A pane opens inside a project**, not from the sidebar: **Workspace views ›
-  + Add pane**. Its `contextRequirement.project: true` asks for that.
+- **A pane that needs no project can be an app of its own.** Drops' one mode
+  declares no `contextRequirement`, so with the **Plugin apps** Feature
+  Preview on, **Apps › Library** offers **Add to my apps**. That gives it a
+  sidebar row that opens it full-screen. Setting `contextRequirement.project:
+  true` instead would limit it to a project's **Workspace views › + Add pane**.
 - **A plugin agent has no engine of its own.** Without `execution`, it runs on
   Station's managed engine, which needs a model connection. On a Station
   that uses Claude Code or Codex instead, the agent stays *needs setup* until
-  the person picks an engine under **Agents**. Don't hard-code a connection
+  the person picks an engine under **Agents**. Station keeps that choice
+  across plugin updates. Don't hard-code a connection
   id in `agent.json`: the ids belong to each person's Station.
 
 ## 10. Testing against a real Station
