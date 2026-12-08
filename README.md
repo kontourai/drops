@@ -5,6 +5,23 @@ page and tells you when it's your turn. **You** check out.
 
 **Watch → Prepare → Waiting room → In line → Your turn → Done**
 
+## A complete Station plugin to learn from
+
+Drops uses every part a Station plugin can have, and each part is tested.
+[**Anatomy of a Station plugin**](docs/station-plugin-anatomy.md) walks
+through them:
+
+| Part | Where | Shows |
+|---|---|---|
+| Manifest | [`plugin.json`](plugin.json), [`mcp.json`](mcp.json) | Agent Plugins 1.0, the Station extension, checked by Station's own parser |
+| MCP server | [`server/`](server/src/server.ts) | Shipped prebuilt, so installing needs no dependencies; one set of tools serves the agent and the pane |
+| Agent and skills | [`agents/`](agents/drops/agent.json), [`skills/`](skills) | Auto-approved reads, writes that ask, browser use with approval |
+| Pane | [`src/`](src/DropsWorkspace.tsx) | `callTool`, chat handoff, theme tokens, a guided flow |
+| Scheduling | [`server/src/plan-jobs.ts`](server/src/plan-jobs.ts) | Tools that plan; the scheduler runs agent prompts at set times |
+| Testing | [`tests/`](tests), [`scripts/station-smoke.mjs`](scripts/station-smoke.mjs) | stdio server, pane, manifest, and a live install into an isolated Station |
+
+To make your own, see [Make your own from this](docs/station-plugin-anatomy.md#make-your-own-from-this).
+
 ## What it does
 
 | | |

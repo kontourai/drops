@@ -38,5 +38,12 @@
     "@kontourai/station-sdk": {
       "optional": true
     }
-  }
+  },
+  "keywords": [
+    "station",
+    "station-plugin",
+    "agent-plugins",
+    "mcp",
+    "example"
+  ]
 }
