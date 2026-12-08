@@ -34,7 +34,7 @@ manifest. Everything Station-specific lives under
 | Field | Here | Why |
 |---|---|---|
 | `entrypoint` | `./src/index.tsx` | Station builds the pane from source at install time |
-| `permissions` | `navigation.dock`, `tools.invoke`, `agents.invoke` | Dock icon, `callTool`, and chat handoff to the agent |
+| `permissions` | `navigation.dock`, `tools.invoke`, `agents.invoke` | Opening the chat dock, `callTool`, and chat handoff to the agent |
 | `agents` | `drops` → `agents/drops/agent.json` | The agent ships with the plugin |
 | `workspacePanes` | one pane, renderer `drops-workspace` | Must match a key of `components` exported by the entrypoint |
 
@@ -158,7 +158,17 @@ the blocked-store choices and the agent handoff. [`scripts/build-ui.ts`](../scri
 builds the pane with Station's own `buildPlugin` in a clean copy, the way an
 install does.
 
-## 9. Testing against a real Station
+## 9. What a person does after installing
+
+- **A pane opens inside a project**, not from the sidebar: **Workspace views ›
+  + Add pane**. Its `contextRequirement.project: true` asks for that.
+- **A plugin agent has no engine of its own.** Without `execution`, it runs on
+  Station's managed engine, which needs a model connection. On a Station
+  that uses Claude Code or Codex instead, the agent stays *needs setup* until
+  the person picks an engine under **Agents**. Don't hard-code a connection
+  id in `agent.json`: the ids belong to each person's Station.
+
+## 10. Testing against a real Station
 
 [`scripts/station-smoke.mjs`](../scripts/station-smoke.mjs) installs the plugin
 into a running Station and drives it only through Station's routes: preview,
