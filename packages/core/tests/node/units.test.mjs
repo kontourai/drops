@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -157,4 +156,32 @@ test('a named US zone overrides the viewer zone on a numeric drop announcement',
   assert.equal(time.timeZone, 'America/Chicago');
   assert.equal(time.at, '2026-12-15T15:00:00.000Z');
   assert.equal(findDropTimes('Next drop July 15, 2027 at 9am Central Time', { now: NOW })[0].at, '2027-07-15T14:00:00.000Z');
+});
+
+test('saved checklists use current product-page instructions and preserve answers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drops-checklist-'));
+  try {
+    const store = new DropStore(dir, () => NOW);
+    const drop = await store.add({
+      url: 'https://shop.example.com/product',
+      kind: 'timed-queue',
+      opensAt: '2026-12-12T15:00:00Z',
+    });
+    await store.setReadiness(drop.id, 'card', 'ready');
+    await store.setReadiness(drop.id, 'custom', 'ready', 'Remember this');
+    const file = join(dir, 'drops.json');
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    data.drops[0].readiness.find((r) => r.id === 'session').label = 'Waiting room joined early';
+    writeFileSync(file, JSON.stringify(data));
+    const saved = await new DropStore(dir, () => NOW).get(drop.id);
+    assert.equal(saved.readiness.find((r) => r.id === 'session').label, 'Product page open');
+    assert.equal(saved.readiness.find((r) => r.id === 'card').state, 'ready');
+    assert.deepEqual(saved.readiness.find((r) => r.id === 'custom'), {
+      id: 'custom', label: 'custom', state: 'ready', detail: 'Remember this',
+    });
+    assert.deepEqual(saved.triggers, drop.triggers);
+    assert.equal((await store.list())[0].id, drop.id);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

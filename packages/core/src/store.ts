@@ -108,6 +108,18 @@ export function materializeDrop(input: DropInput, now: number, base?: Drop): Dro
   };
 }
 
+// Older watches used a waiting-room label even without a detected queue.
+// Keep custom checklist items, notes, and answers intact on upgrade.
+function refreshChecklist(drop: Drop): Drop {
+  if (drop.queueSystem || drop.kind === 'restock') return drop;
+  const readiness = drop.readiness.map((item) =>
+    item.id === 'session' && item.label === 'Waiting room joined early'
+      ? { ...item, label: 'Product page open' }
+      : item,
+  );
+  return { ...drop, readiness };
+}
+
 interface StoreFile {
   version: 1;
   drops: Drop[];
@@ -131,7 +143,7 @@ export class DropStore {
   private async read(): Promise<StoreFile> {
     try {
       const parsed = JSON.parse(await readFile(this.file, 'utf8')) as StoreFile;
-      if (parsed?.version === 1 && Array.isArray(parsed.drops)) return parsed;
+      if (parsed?.version === 1 && Array.isArray(parsed.drops)) return { ...parsed, drops: parsed.drops.map(refreshChecklist) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }

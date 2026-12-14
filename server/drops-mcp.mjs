@@ -23594,6 +23594,13 @@ function materializeDrop(input, now, base) {
     updatedAt: iso
   };
 }
+function refreshChecklist(drop) {
+  if (drop.queueSystem || drop.kind === "restock") return drop;
+  const readiness = drop.readiness.map(
+    (item) => item.id === "session" && item.label === "Waiting room joined early" ? { ...item, label: "Product page open" } : item
+  );
+  return { ...drop, readiness };
+}
 var DropStore = class {
   constructor(dir, now = Date.now) {
     this.dir = dir;
@@ -23607,7 +23614,7 @@ var DropStore = class {
   async read() {
     try {
       const parsed = JSON.parse(await readFile(this.file, "utf8"));
-      if (parsed?.version === 1 && Array.isArray(parsed.drops)) return parsed;
+      if (parsed?.version === 1 && Array.isArray(parsed.drops)) return { ...parsed, drops: parsed.drops.map(refreshChecklist) };
     } catch (error2) {
       if (error2.code !== "ENOENT") throw error2;
     }
