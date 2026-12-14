@@ -180,6 +180,36 @@ try {
     assert.equal(checked.status, 'live');
     assert.ok(checked.timeline.some((event) => event.kind === 'check:available'));
     step('scheduler executed the tool and persisted the selected restock');
+
+    // Exercise a real due time too. Station evaluates schedules once per
+    // minute and retains a disabled record of a successful one-shot.
+    const reminder = (await tool('drops_add', {
+      url: drop.url, name: 'Smoke reminder', kind: 'timed-queue', platform: 'shopify', items: drop.items,
+      opensAt: new Date(Date.now() + 86400_000 + 15_000).toISOString(),
+    })).drop;
+    pendingDrops.add(reminder.id);
+    const { jobs: timed } = await tool('drops_plan', { id: reminder.id });
+    const first = timed.find((job) => job.name.endsWith('-t-24h'));
+    assert.ok(first && first.schedule.timeMs > Date.now(), 'Expected a future 24-hour reminder');
+    await api('POST', '/scheduler/jobs', first);
+    pendingJobs.add(first.name);
+    console.log('Waiting for Station to fire the reminder automatically (up to 105 seconds)');
+    const deadline = first.schedule.timeMs + 90_000;
+    await delay(Math.max(0, first.schedule.timeMs - Date.now()));
+    let receipt;
+    do {
+      receipt = (await api('GET', '/scheduler/jobs')).data.find((job) => job.name === first.name);
+      assert.ok(receipt, 'Expected a saved reminder');
+      if (!receipt.enabled || receipt.recentOutcomes?.outcomes.length) break;
+      await delay(3000);
+    } while (Date.now() < deadline);
+    assert.deepEqual(receipt.recentOutcomes?.outcomes, ['worked']);
+    assert.equal(receipt.enabled, false);
+    const saved = await tool('drops_get', { id: reminder.id });
+    assert.equal(saved.lastCheck?.available, true);
+    assert.ok(Date.parse(saved.lastCheck.at) >= first.schedule.timeMs);
+    assert.ok(saved.timeline.some((event) => event.kind === 'check:available'));
+    step('timed reminder ran unattended, saved the result and disabled itself');
   }
 
   const reading = await tool('drops_read_page', { id: drop.id, url: 'https://x.queue-it.net/?c=x', text: 'You are now in line. Number in line: 12.' });

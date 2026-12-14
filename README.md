@@ -113,6 +113,11 @@ agent. The helper preserves other permissions. Browser interaction still needs
 a person. The pane saves the drop even if scheduling is unavailable. After
 enabling checks, choose **Retry scheduling** or **Schedule missing steps**.
 
+Station checks for due jobs once a minute. A release reminder can arrive a
+minute late, plus model and delivery time. For a fast sale, open your tab
+early and use the countdown. Completed one-shot jobs stay disabled in
+Automations for history.
+
 A restock watch checks the selected variants every ten minutes. A different
 size becoming available won't trigger a stock alert. Browser-only stores need
 an approved browser session or a page observation from you. Keep the original
@@ -161,10 +166,12 @@ node scripts/station-smoke.mjs --run-check
 node scripts/scheduled-checks.mjs --disable
 ```
 
-The second command manually triggers the repeating job through Station. The
-fixture responds with a tool call carrying a synthetic stock observation. The
-test requires both a completed run and a saved stock transition. It does not
-test a real model's judgement, browser access or notification delivery.
+The second command triggers the repeating job through Station, then waits
+up to 105 seconds for a separate timed reminder to run automatically. The
+fixture responds with a tool call carrying a synthetic stock observation.
+Both runs must finish and save the stock change. The reminder must also
+disable itself. This tests scheduling and tool execution. Model judgement,
+browser access and notification delivery need separate checks.
 
 ## License
 

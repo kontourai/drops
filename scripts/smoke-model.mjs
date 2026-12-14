@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A loopback Ollama fixture for the optional scheduler smoke test. It knows
-// only the synthetic restock and never reads the store or calls Station.
+// only the synthetic watches and never reads the store or calls Station.
 import { createServer } from 'node:http';
 
 const model = 'drops-smoke';
@@ -26,7 +26,7 @@ const server = createServer(async (req, res) => {
     }
     const body = JSON.parse(raw);
     const last = body.messages.at(-1);
-    const id = /\(id (smoke-restock-[a-f0-9]{6})\)/.exec(JSON.stringify(last.content))?.[1];
+    const id = /\(id (smoke-(?:restock|reminder)-[a-f0-9]{6})\)/.exec(JSON.stringify(last.content))?.[1];
     const check = body.tools?.find((t) => t.function?.name.endsWith('_dropsCheck'));
     const call = last.role === 'user' && id && check;
     const result = last.role === 'tool' ? 'Scripted check complete.' : 'This fixture only runs the Drops smoke test.';
