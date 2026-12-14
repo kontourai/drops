@@ -16,11 +16,19 @@ const ZONES = [
   ['Australia/Sydney', 'Sydney'],
 ] as const;
 
-type Step = { at: 'url' } | { at: 'blocked'; blocked: BlockedRead } | { at: 'pick'; report: InspectReport } | { at: 'done'; name: string; scheduled: number; total: number };
+type Step = { at: 'url' } | { at: 'blocked'; blocked: BlockedRead } | { at: 'pick'; report: InspectReport } | { at: 'saved'; id: string; name: string } | { at: 'done'; name: string; scheduled: number; total: number };
 
 /** Shopify (and others) put the chosen variant in the link: `?variant=<id>`. */
-function variantInLink(link: string): string | null {
-  return /[?&]variant=(\d{1,20})\b/.exec(link)?.[1] ?? null;
+function variantInLink(link: string, product: string): string | null {
+  try {
+    const size = new URL(link);
+    const page = new URL(product);
+    if (size.origin !== page.origin || size.pathname !== page.pathname) return null;
+    const id = size.searchParams.get('variant');
+    return id && /^\d{1,20}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; onClose: () => void; onSaved: (id: string) => void; onAskAgent: (url: string) => void }) {
@@ -41,21 +49,39 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
   function pick(report: InspectReport, guessed = true) {
     const k = guessed ? report.kindGuess : 'timed-queue';
     setKind(k);
+    setSizeLink('');
+    setQuantity(1);
+    setCustomTime('');
     setVariant(report.selectedVariantId ?? report.product.variants[0]?.id ?? null);
     setTime(report.times[0]?.at ?? (k === 'restock' ? '' : 'custom'));
     setStep({ at: 'pick', report });
   }
 
-  async function lookUp(event: FormEvent) {
-    event.preventDefault();
+  async function lookUp(manual: boolean) {
     setBusy(true);
     setError(null);
     try {
-      const result = await api.inspect(url.trim(), zone || undefined);
+      if (!URL.canParse(url.trim()) || !/^https?:$/i.test(new URL(url.trim()).protocol)) throw new Error('Enter an HTTP or HTTPS product link.');
+      const result = await api.inspect(url.trim(), zone || undefined, manual);
       if ('blocked' in result) setStep({ at: 'blocked', blocked: result });
-      else pick(result);
+      else pick(result, !manual);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function schedule(id: string, name: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const { jobs } = await api.plan(id);
+      const scheduled = jobs.length ? await api.schedule(jobs) : 0;
+      setStep({ at: 'done', name, scheduled, total: jobs.length });
+    } catch (e) {
+      setStep({ at: 'saved', id, name });
+      setError(`Scheduling failed. ${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -67,10 +93,11 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
     try {
       const opensAt = kind === 'restock' ? undefined : time === 'custom' ? customTime || undefined : time || undefined;
       if (kind !== 'restock' && !opensAt) throw new Error('Pick or enter when it opens.');
+      if (sizeLink && !variant) throw new Error('Paste a link for this product with a variant id, or clear the size link.');
       const { drop } = await api.add({
         url: report.finalUrl,
         kind,
-        ...(report.product.name ? { name: report.product.name } : {}),
+        name: report.product.name || new URL(report.finalUrl).hostname,
         ...(opensAt ? { opensAt } : {}),
         // A typed time is wall time in the chosen zone, or the viewer's own.
         ...(time === 'custom' ? { timeZone: zone || Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
@@ -78,18 +105,11 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
         leadMinutes: lead,
         items: variant ? [{ variantId: variant, quantity }] : [],
         // A `?variant=` link on a /products/ page is Shopify's convention.
-        platform: report.platform.value === 'unknown' && sizeLink && variantInLink(sizeLink) && /\/products\//.test(report.finalUrl) ? 'shopify' : report.platform.value,
+        platform: report.platform.value === 'unknown' && sizeLink && variant && /\/products\//.test(report.finalUrl) ? 'shopify' : report.platform.value,
         ...(report.queueSystem ? { queueSystem: report.queueSystem.value } : {}),
       });
-      const { jobs } = await api.plan(drop.id);
-      let scheduled = 0;
-      try {
-        scheduled = await api.schedule(jobs);
-      } catch (e) {
-        setError(`Saved, but scheduling failed: ${(e as Error).message}`);
-      }
-      setStep({ at: 'done', name: drop.name, scheduled, total: jobs.length });
       onSaved(drop.id);
+      await schedule(drop.id, drop.name);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -101,11 +121,11 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
     <section className="drops-card drops-add" aria-labelledby="add-h">
       <div className="drops-row">
         <h2 id="add-h">Add a drop</h2>
-        <button type="button" className="drops-ghost" onClick={onClose}>Close</button>
+        <button type="button" className="drops-ghost" disabled={busy} onClick={onClose}>Close</button>
       </div>
 
       {step.at === 'url' && (
-        <form className="drops-url" onSubmit={lookUp}>
+        <form className="drops-url" onSubmit={(event: FormEvent) => { event.preventDefault(); void lookUp(false); }}>
           <label className="drops-field drops-grow">
             Product or release page
             <input type="url" required placeholder="https://store.example/products/…" value={url} onChange={(e) => setUrl(e.target.value)} />
@@ -117,6 +137,7 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
             </select>
           </label>
           <button type="submit" className="drops-primary" disabled={busy}>{busy ? 'Reading…' : 'Look up'}</button>
+          <button type="button" className="drops-ghost" disabled={busy} onClick={() => lookUp(true)}>Enter details manually</button>
         </form>
       )}
 
@@ -133,7 +154,7 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
               <small>Pick your size on the store page, then paste that link</small>
             </button>
           </div>
-          <button type="button" className="drops-ghost" onClick={() => setStep({ at: 'url' })}>Back</button>
+          <button type="button" className="drops-ghost" disabled={busy} onClick={() => { setError(null); setStep({ at: 'url' }); }}>Back</button>
         </div>
       )}
 
@@ -173,8 +194,7 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
                 value={sizeLink}
                 onChange={(e) => {
                   setSizeLink(e.target.value);
-                  const id = variantInLink(e.target.value);
-                  if (id) setVariant(id);
+                  setVariant(e.target.value ? variantInLink(e.target.value, step.report.finalUrl) : step.report.selectedVariantId);
                 }}
               />
               <small className={variant ? 'drops-ok' : 'drops-muted'}>{variant ? `Variant ${variant} · cart link ready` : 'Pick your size on the store page, then copy its address'}</small>
@@ -228,15 +248,22 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
 
           {step.report.notes.length > 0 && <p className="drops-muted">{step.report.notes.join(' ')}</p>}
           <div className="drops-row">
-            <button type="button" className="drops-ghost" onClick={() => setStep({ at: 'url' })}>Back</button>
+            <button type="button" className="drops-ghost" disabled={busy} onClick={() => { setError(null); setStep({ at: 'url' }); }}>Back</button>
             <button type="button" className="drops-primary" disabled={busy} onClick={() => save(step.report)}>{busy ? 'Saving…' : 'Save and schedule'}</button>
           </div>
         </div>
       )}
 
+      {step.at === 'saved' && (
+        <div className="drops-done">
+          <strong>{step.name} was saved.</strong>
+          <button type="button" className="drops-primary" disabled={busy} onClick={() => schedule(step.id, step.name)}>Retry scheduling</button>
+        </div>
+      )}
+
       {step.at === 'done' && (
         <div className="drops-done" role="status">
-          <strong>{step.name} is set.</strong>
+          <strong>{step.name} {step.total ? 'is set.' : 'was saved.'}</strong>
           <span>{step.total === 0 ? 'Nothing to schedule yet.' : `${step.scheduled} of ${step.total} steps scheduled.`}</span>
           <button type="button" className="drops-primary" onClick={onClose}>Done</button>
         </div>

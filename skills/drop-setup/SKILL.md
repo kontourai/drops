@@ -11,10 +11,10 @@ description: Set up a limited release (sneaker drop, ticket presale, restock) in
    - `product.variants`: match the person's size or option to a variant `id`. Ask if it is ambiguous.
    - `times`: the first candidate is the best. Quote its `evidence.excerpt` back to the person.
    - `kindGuess`: `timed-queue`, `registered` (presale/draw needing sign-up) or `restock`.
-   - **`blocked`?** The store refuses servers (common on Shopify). Follow `readInBrowser`: `browser_open` the page and `browser_snapshot` it. Ask the person for their size, select it (`browser_click`) and snapshot again so the address carries `?variant=<id>`. Then call `drops_inspect` with `url` set to the browser's address and `page: { title, text }`. Nothing is fetched then.
+   - **`blocked`?** The store refuses servers (common on Shopify). Follow `readInBrowser`: `browser_open` the page and `browser_snapshot` it. Ask the person to select their size and share the resulting address with `?variant=<id>`. If browser tools are unavailable, ask for the page title and visible product text too. Then call `drops_inspect` with `url` set to the browser's address and `page: { title, text }`. Nothing is fetched then.
 3. **No time on the page?** Look for the store's announcement (release calendar, newsroom, official social post). Say where the time came from. Never guess one.
 4. **Save it.** Call `drops_add` with `url`, `kind`, `opensAt` (ISO, or `YYYY-MM-DDTHH:mm` plus `timeZone`), and `items` (`[{variantId, quantity}]`). The answer includes the checklist and the cart link.
-5. **Schedule it.** Call `drops_plan` and create each job with `station-control_add_job`, passing `name`, `displayName`, `agent`, `schedule` and `prompt` unchanged.
-6. **Tell the person** in three short lines: when it opens (their local time), what will happen (page opens at T-10, they get a push when it is their turn), and which checklist items need them.
+5. **Schedule it.** Call `drops_plan`. If the session provides Station Control and the person approves, use `add_job` with the returned settings. Otherwise direct the person to **Refresh** in Drops, select the saved drop and choose **Schedule missing steps**. Scheduled checks require operator approval.
+6. **Confirm what happened.** Report the local opening time, which jobs were confirmed and what still needs attention. Never promise a push notification or browser watch without evidence.
 
-A registered presale also needs the person to register on the store's site; remind them and mark `registered` with `drops_readiness` once they confirm.
+A registered presale also needs the person to register on the store's site. Remind them and mark `registered` with `drops_readiness` once they confirm.

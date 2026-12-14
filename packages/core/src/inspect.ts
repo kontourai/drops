@@ -105,17 +105,11 @@ function nameFromUrl(url: string): string | null {
  * (Drops: `drops_inspect` with `page`). Every step only reads.
  */
 export function browserReadSteps(url: string): string[] {
-  const steps = [
+  return [
     `browser_open ${url}, then browser_snapshot. The person approves browser use; one "Allow the Station browser for this session" covers it.`,
-    'If the product has sizes or options, ask the person which one, select it on the page (browser_click), then browser_snapshot again: the address now carries ?variant=<id> on Shopify.',
-    "Call drops_inspect again with url set to the browser's current address and page: { title, text } from the snapshot.",
+    'Ask the person to select their size and share the updated address. Shopify uses ?variant=<id>.',
+    'Call the same Drops tool again with url set to the current address and page: { title, text } from the snapshot.',
   ];
-  if (shopifyHandle(url)) {
-    steps.push(
-      "Optional, if this Project allows browser_evaluate: run `fetch(location.pathname.replace(/\\/$/, '') + '.js').then((r) => r.text())` and pass it as page.productJson for every variant id with its stock.",
-    );
-  }
-  return steps;
 }
 
 /** Read everything Drops can tell from a page someone already has. Pure; nothing is fetched. */
@@ -238,6 +232,7 @@ export function summarizeCheck(
   result: InspectResult,
   previous: DropCheckSummary | null,
   nowIso: string,
+  watchedIds: readonly string[] = [],
 ): { readonly summary: DropCheckSummary; readonly changes: CheckChange[] } {
   if (!result.ok) {
     const summary: DropCheckSummary = {
@@ -251,21 +246,29 @@ export function summarizeCheck(
     return { summary, changes: [{ kind: 'error', note: result.error }] };
   }
   const r = result.report;
-  const availableVariants = r.product.variants.filter((v) => v.available === true).length;
-  const available = r.product.available ?? (r.pageState === 'available' ? true : r.pageState === 'sold-out' ? false : null);
+  // A store can have other sizes in stock for the entire watch. Only an
+  // observation of the requested variants can confirm that selection.
+  const selected = watchedIds.map((id) => r.product.variants.find((v) => v.id === id));
+  const variants = selected.length ? selected : r.product.variants;
+  const availableVariants = variants.filter((v) => v?.available === true).length;
+  const available = selected.length
+    ? selected.some((v) => v?.available === false) ? false : availableVariants === selected.length ? true : null
+    : r.product.available ?? (r.pageState === 'available' ? true : r.pageState === 'sold-out' ? false : null);
   const opensAt = r.times[0]?.at ?? null;
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([available, r.product.variants.map((v) => [v.id, v.available]), opensAt, r.pageState]))
+    .update(JSON.stringify([available, variants.map((v) => [v?.id, v?.available]), opensAt, r.pageState]))
     .digest('hex')
     .slice(0, 16);
   const summary: DropCheckSummary = { at: nowIso, available, availableVariants, opensAt, fingerprint, error: null };
   const changes: CheckChange[] = [];
-  if (previous && !previous.error) {
-    if (available === true && previous.available !== true) changes.push({ kind: 'available', note: `In stock now (${availableVariants} variant${availableVariants === 1 ? '' : 's'}).` });
+  if (available === true && previous?.available !== true) {
+    changes.push({ kind: 'available', note: selected.length ? 'Your selection is in stock now.' : 'In stock now.' });
+  }
+  if (previous) {
     if (available === false && previous.available === true) changes.push({ kind: 'sold-out', note: 'Sold out.' });
     if (opensAt && previous.opensAt && opensAt !== previous.opensAt) changes.push({ kind: 'open-time-changed', note: `Open time now reads ${opensAt}.` });
     if (opensAt && !previous.opensAt) changes.push({ kind: 'open-time-found', note: `Open time found: ${opensAt}.` });
-    if (changes.length === 0 && fingerprint !== previous.fingerprint) changes.push({ kind: 'page-changed', note: 'The product details changed.' });
+    if (changes.length === 0 && previous.fingerprint && fingerprint !== previous.fingerprint) changes.push({ kind: 'page-changed', note: 'The product details changed.' });
   }
   return { summary, changes };
 }

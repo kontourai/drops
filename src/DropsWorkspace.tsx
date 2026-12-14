@@ -1,5 +1,5 @@
 import { useApiBase, useSendToChat, useToast } from '@kontourai/station-sdk';
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Drop } from '../packages/core/src/types.js';
 import { AddDrop } from './AddDrop.js';
 import { AGENT, type DropBrief, type DropsApi, stationApi } from './api.js';
@@ -16,30 +16,47 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<Drop | null>(null);
   const [adding, setAdding] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
   const [ask, setAsk] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(nowFn());
 
+  const latest = useRef(0);
   const refresh = useCallback(async (focus?: string) => {
+    const request = ++latest.current;
     try {
       const list = await api.list();
+      if (request !== latest.current) return;
       setDrops(list);
       setError(null);
       setSelected((current) => focus ?? (current && list.some((d) => d.id === current) ? current : (list[0]?.id ?? null)));
     } catch (e) {
-      setError((e as Error).message);
-      setDrops((current) => current ?? []);
+      if (request === latest.current) setError((e as Error).message);
     }
   }, [api]);
 
   useEffect(() => {
     void refresh();
+    // Only read the local store. The scheduler owns retailer checks.
+    const update = () => { if (!document.hidden) void refresh(); };
+    const timer = setInterval(update, 30_000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      latest.current++;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
   }, [refresh]);
 
   useEffect(() => {
     if (!selected) return setDetail(null);
     let live = true;
-    api.get(selected).then((d) => live && setDetail(d), () => live && setDetail(null));
+    setDetail((current) => current?.id === selected ? current : null);
+    api.get(selected).then((d) => {
+      if (live) setDetail(d);
+    }, (e) => {
+      if (live) setError(e.message);
+    });
     return () => {
       live = false;
     };
@@ -80,6 +97,7 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
           <input id="drops-ask" placeholder="“Runner 9 Dune, size 9.5, from Example Supply”" value={ask} onChange={(e) => setAsk(e.target.value)} />
           <button type="submit" className="drops-ghost">Set up with agent</button>
         </form>
+        <button type="button" className="drops-ghost" onClick={() => void refresh()}>Refresh</button>
         <button type="button" className="drops-primary" onClick={() => setAdding(true)}>Add drop</button>
       </header>
 
@@ -98,7 +116,7 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
       )}
       {error && <p className="drops-error" role="alert">{error}</p>}
 
-      {drops !== null && drops.length === 0 && !adding && (
+      {!error && drops !== null && drops.length === 0 && !adding && (
         <section className="drops-empty">
           <strong>Nothing to watch yet.</strong>
           <span>Paste a product page with Add drop, or describe it to the agent.</span>
@@ -126,17 +144,33 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
               ))}
             </ol>
             <div className="drops-actions">
+              {!detail.checkout && <a className="drops-primary" href={detail.url} target="_blank" rel="noreferrer noopener">Open product page</a>}
               {detail.checkout && (
                 <a className="drops-primary" href={detail.checkout.url} target="_blank" rel="noreferrer noopener">
                   {detail.checkout.lands === 'product' ? 'Open product page' : detail.checkout.lands === 'checkout' ? 'Open checkout' : 'Open filled cart'}
                 </a>
               )}
               <button type="button" className="drops-ghost" onClick={() => act(async () => {
-                const { changes } = await api.check(detail.id);
+                const result = await api.check(detail.id);
+                if ('blocked' in result) {
+                  showToast({ message: `${result.message} Use Watch with agent to read the page in your browser.`, type: 'warning' });
+                  return;
+                }
+                const { changes } = result;
                 showToast({ message: changes.length ? changes.map((c) => c.note).join(' ') : 'No change.', type: 'info' });
               })}>Check now</button>
               <button type="button" className="drops-ghost" onClick={() => sendToChat(`Watch drop ${detail.id} now`)}>Watch with agent</button>
-              <button type="button" className="drops-ghost drops-danger" onClick={() => act(() => api.remove(detail.id), 'Removed. Delete its scheduled jobs in Automations.')}>Remove</button>
+              <button type="button" className="drops-ghost" disabled={scheduling} onClick={() => act(async () => {
+                setScheduling(true);
+                try {
+                  const { jobs } = await api.plan(detail.id);
+                  const count = jobs.length ? await api.schedule(jobs) : 0;
+                  showToast({ message: count ? `${count} scheduled steps confirmed.` : 'No upcoming steps.', type: 'info' });
+                } finally {
+                  setScheduling(false);
+                }
+              })}>Schedule missing steps</button>
+              <button type="button" className="drops-ghost drops-danger" disabled={scheduling} onClick={() => act(() => api.remove(detail.id), 'Drop removed. Check Automations for any edited steps.')}>Remove drop and matching steps</button>
             </div>
           </section>
 

@@ -75,6 +75,10 @@ test('queue pages are read for state, position and wait without acting', () => {
   assert.equal(waiting.state, 'waiting-room');
   assert.equal(waiting.position, 4210);
   assert.equal(waiting.waitMinutes, 15);
+  assert.match(waiting.headline, /position 4,210/);
+  const near = classifyPage({ url: 'https://shop.queue-it.net/', text: 'Queue position: 1. Estimated wait time: 2 minutes' });
+  assert.equal(near.position, 1);
+  assert.match(classifyPage({ url: 'https://shop.queue-it.net/', text: '3 people ahead of you' }).headline, /3 ahead/);
   assert.equal(waiting.personsTurn, false);
   const early = classifyPage({ url: 'https://shop.queue-it.net/?c=x', text: 'The sale will start at 10:00 AM. You are early.' });
   assert.equal(early.state, 'pre-queue');

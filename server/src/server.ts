@@ -214,10 +214,11 @@ export function createServer(deps: ServerDeps): McpServer {
         if (!result.ok && result.blocked) {
           return { blocked: true, message: result.blocked.message, readInBrowser: result.blocked.readInBrowser, checkoutUrl: drop.checkout?.url ?? null };
         }
-        const { summary, changes } = summarizeCheck(result, drop.lastCheck, new Date(now()).toISOString());
+        const { summary, changes } = summarizeCheck(result, drop.lastCheck, new Date(now()).toISOString(), drop.items.map((item) => item.variantId));
         await store.setCheck(id, summary);
         for (const change of changes) {
-          await store.record(id, `check:${change.kind}`, change.note, change.kind === 'available' && drop.kind === 'restock' ? 'live' : undefined);
+          const stockStatus = change.kind === 'available' ? 'live' : change.kind === 'sold-out' ? 'watching' : undefined;
+          await store.record(id, `check:${change.kind}`, change.note, drop.kind === 'restock' ? stockStatus : undefined);
         }
         const msUntil = drop.opensAt ? Date.parse(drop.opensAt) - now() : null;
         return {

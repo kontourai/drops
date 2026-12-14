@@ -1,5 +1,5 @@
 import { callTool } from '@kontourai/station-sdk';
-import { createJob } from '@kontourai/station-sdk/client';
+import { createJob, deleteJob, getAgent, listJobs } from '@kontourai/station-sdk/client';
 import type { CartItem, Drop, DropKind, NotifyChannel, ReadinessState } from '../packages/core/src/types.js';
 import type { BlockedRead, InspectReport } from '../packages/core/src/inspect.js';
 
@@ -50,17 +50,25 @@ export interface DropsApi {
   list(): Promise<DropBrief[]>;
   get(id: string): Promise<Drop>;
   /** A report, or `blocked` when the store refuses servers (read it in the browser instead). */
-  inspect(url: string, timeZone?: string): Promise<InspectReport | BlockedRead>;
+  inspect(url: string, timeZone?: string, manual?: boolean): Promise<InspectReport | BlockedRead>;
   add(input: AddInput): Promise<{ drop: Drop }>;
   remove(id: string): Promise<{ removed: boolean }>;
-  check(id: string): Promise<{ changes: { kind: string; note: string }[] }>;
+  check(id: string): Promise<{ blocked: true; message: string } | { changes: { kind: string; note: string }[] }>;
   readiness(id: string, item: string, state: ReadinessState): Promise<Drop>;
   plan(id: string): Promise<{ jobs: PlannedJob[] }>;
   schedule(jobs: PlannedJob[]): Promise<number>;
 }
 
 async function tool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
-  const result = await callTool(AGENT_ID, `${TOOL_PREFIX}${name}`, args);
+  let result: unknown;
+  try {
+    result = await callTool(AGENT_ID, `${TOOL_PREFIX}${name}`, args);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Tool call failed: Not Found') {
+      throw new Error('Drops tools are unavailable. Check that Drops is installed and its agent uses the Station engine with a model connection.');
+    }
+    throw error;
+  }
   // Drops answers bad input with {refused, message}; plain text is anything unexpected.
   if (typeof result === 'string') throw new Error(result);
   if (result && typeof result === 'object' && (result as { refused?: unknown }).refused === true) {
@@ -69,23 +77,61 @@ async function tool<T>(name: string, args: Record<string, unknown> = {}): Promis
   return result as T;
 }
 
+type StationJob = Awaited<ReturnType<typeof listJobs>>[number];
+
+function matches(job: StationJob, plan: PlannedJob) {
+  return job.name === plan.name && job.agent === plan.agent && job.prompt === plan.prompt &&
+    job.displayName === plan.displayName && !job.target && !job.projectId &&
+    (!job.provider || job.provider === 'built-in') &&
+    job.schedule?.kind === plan.schedule.kind &&
+    (plan.schedule.kind === 'at'
+      ? job.schedule?.timeMs === plan.schedule.timeMs && job.schedule?.deleteAfterRun === plan.schedule.deleteAfterRun
+      : plan.schedule.kind === 'every' && job.schedule?.everyMs === plan.schedule.everyMs);
+}
+
 export function stationApi(apiBase: string): DropsApi {
+  const plan = (id: string) => tool<{ jobs: PlannedJob[] }>('drops_plan', { id });
   return {
     list: () => tool('drops_list'),
     get: (id) => tool('drops_get', { id }),
-    inspect: (url, timeZone) => tool('drops_inspect', timeZone ? { url, timeZone } : { url }),
+    inspect: (url, timeZone, manual) => tool('drops_inspect', { url, timeZone, ...(manual ? { page: {} } : {}) }),
     add: (input) => tool('drops_add', { ...input }),
-    remove: (id) => tool('drops_remove', { id }),
+    async remove(id) {
+      const { jobs } = await plan(id);
+      const existing = await listJobs(apiBase);
+      for (const plan of jobs) {
+        if (existing.some((job) => matches(job, plan))) await deleteJob(apiBase, plan.name);
+      }
+      return tool('drops_remove', { id });
+    },
     check: (id) => tool('drops_check', { id }),
     readiness: (id, item, state) => tool('drops_readiness', { id, item, state }),
-    plan: (id) => tool('drops_plan', { id }),
+    plan,
     async schedule(jobs) {
-      let created = 0;
-      for (const job of jobs) {
-        await createJob(apiBase, { ...job, notifyStart: false });
-        created += 1;
+      const agent = await getAgent(apiBase, AGENT_ID);
+      const approved = agent.toolsConfig?.unattendedAutoApprove ?? [];
+      const required = ['get', 'check', 'plan'].map((name) => `${TOOL_PREFIX}drops_${name}`);
+      if (agent.plugin !== 'drops' || !required.every((name) => approved.includes(name))) {
+        throw new Error('A Station operator must approve scheduled checks first. See Scheduled checks in the Drops README.');
       }
-      return created;
+      const existing = await listJobs(apiBase);
+      let confirmed = 0;
+      for (const job of jobs) {
+        try {
+          const found = existing.find((j) => j.name === job.name);
+          if (found) {
+            if (!matches(found, job) || found.enabled === false) {
+              throw new Error(`Review “${job.displayName}” in Automations before scheduling again.`);
+            }
+          } else {
+            await createJob(apiBase, { ...job, notifyStart: false });
+          }
+          confirmed += 1;
+        } catch (error) {
+          throw new Error(`${confirmed} of ${jobs.length} steps confirmed. ${(error as Error).message}`);
+        }
+      }
+      return confirmed;
     },
   };
 }

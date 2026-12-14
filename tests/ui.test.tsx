@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import type { DropsApi, DropBrief, PlannedJob } from '../src/api';
 import { DropsWorkspace } from '../src/DropsWorkspace';
 import { host } from './stubs/station-sdk';
-import { jobs as createdJobs } from './stubs/station-sdk-client';
+import { jobs as createdJobs, permissions } from './stubs/station-sdk-client';
 import { materializeDrop } from '../packages/core/src/store';
 import type { Drop } from '../packages/core/src/types';
 import { inspectUrl, type InspectReport } from '../packages/core/src/inspect';
@@ -176,4 +176,106 @@ test('the Station API layer calls owner-qualified tool names and creates schedul
     { apiBase: 'http://station.test/api', body: { name: 'j2', notifyStart: false } },
   ]);
   await act(async () => {});
+});
+
+test('a failed load is distinct from an empty watch list and refresh recovers the agent’s changes', async () => {
+  const { api } = fakeApi();
+  const list = api.list;
+  api.list = async () => { throw new Error('Configuration changed'); };
+  render(<DropsWorkspace api={api} now={() => NOW} />);
+  expect((await screen.findByRole('alert')).textContent).toContain('Configuration changed');
+  expect(screen.queryByText('Nothing to watch yet.')).toBeNull();
+  api.list = list;
+  await api.add({ url: report.url, name: 'From chat', kind: 'restock' });
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await screen.findByRole('heading', { name: 'From chat' });
+  expect(screen.queryByRole('alert')).toBeNull();
+  api.check = async () => ({ blocked: true, message: 'Store requires a browser.' });
+  fireEvent.click(screen.getByRole('button', { name: 'Check now' }));
+  await waitFor(() => expect(host.toasts.at(-1)).toMatchObject({ type: 'warning', message: expect.stringContaining('Watch with agent') }));
+});
+
+test('retry after a failed plan schedules the saved drop without adding it twice', async () => {
+  const { api, calls } = fakeApi();
+  const plan = api.plan;
+  api.plan = async () => { throw new Error('Plan temporarily unavailable'); };
+  render(<DropsWorkspace api={api} now={() => NOW} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Add drop' }));
+  fireEvent.change(screen.getByLabelText('Product or release page'), { target: { value: report.url } });
+  fireEvent.click(screen.getByRole('button', { name: 'Look up' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save and schedule' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Plan temporarily unavailable');
+  expect(screen.queryByText(/is set\./)).toBeNull();
+  api.plan = plan;
+  fireEvent.click(screen.getByRole('button', { name: 'Retry scheduling' }));
+  await screen.findByText('4 of 4 steps scheduled.');
+  expect(calls.filter((c) => c.op === 'add')).toHaveLength(1);
+});
+
+test('manual setup reads the supplied link without fetching and rejects a size from another product', async () => {
+  const { stationApi } = await import('../src/api');
+  const api = stationApi('http://station.test');
+  host.callTool = async (_agent, tool, args) => {
+    if (tool.endsWith('drops_list')) return [];
+    if (tool.endsWith('drops_inspect')) {
+      expect(args).toMatchObject({ url: report.url, page: {} });
+      return { ...report, product: { ...report.product, variants: [] }, selectedVariantId: null, times: [] };
+    }
+    throw new Error('Unexpected write');
+  };
+  render(<DropsWorkspace api={api} now={() => NOW} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Add drop' }));
+  fireEvent.change(screen.getByLabelText('Product or release page'), { target: { value: report.url } });
+  fireEvent.click(screen.getByRole('button', { name: 'Enter details manually' }));
+  const link = await screen.findByLabelText('Store link with your size picked');
+  fireEvent.change(link, { target: { value: report.url + '?variant=4402' } });
+  expect(screen.getByText(/Variant 4402/)).toBeTruthy();
+  fireEvent.change(link, { target: { value: report.url + '-other?variant=4411' } });
+  fireEvent.change(screen.getByLabelText('Open time'), { target: { value: '2026-12-12T10:00' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save and schedule' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('link for this product');
+});
+
+test('scheduling reconciles a partial save and removal leaves edited and unrelated jobs alone', async () => {
+  const { stationApi } = await import('../src/api');
+  const apiBase = 'http://station.test';
+  const api = stationApi(apiBase);
+  const plans = ['first', 'second'].map((name) => ({
+    name, agent: 'drops', displayName: name, prompt: 'Check this drop', schedule: { kind: 'every', everyMs: 600000 },
+  }));
+  host.callTool = async (_agent, tool) => tool.endsWith('drops_plan') ? { jobs: plans } : { removed: true };
+  createdJobs.length = 0;
+  createdJobs.push({ apiBase, body: { ...plans[1], prompt: 'edited' } });
+  await expect(api.schedule(plans)).rejects.toThrow('1 of 2 steps confirmed');
+  expect(createdJobs).toHaveLength(2);
+  createdJobs.shift();
+  await expect(api.schedule(plans)).resolves.toBe(2);
+  expect(createdJobs.map((j) => j.body.name)).toEqual(['first', 'second']);
+  createdJobs[0].body.prompt = 'edited';
+  createdJobs.push({ apiBase, body: { ...plans[1], name: 'unrelated' } });
+  await api.remove('test');
+  expect(createdJobs.map((j) => j.body.name)).toEqual(['first', 'unrelated']);
+});
+
+test('absent operator approvals leave the saved drop available for scheduling later', async () => {
+  const { stationApi } = await import('../src/api');
+  const api = stationApi('http://station.test');
+  const { api: saved } = fakeApi();
+  await saved.add({ name: 'Agent drop', url: report.url, kind: 'timed-queue', opensAt: report.times[0].at });
+  const adapter = { ...saved, schedule: api.schedule };
+  createdJobs.length = 0;
+  permissions.scheduled = false;
+  try {
+    render(<DropsWorkspace api={adapter} now={() => NOW} />);
+    const button = await screen.findByRole('button', { name: 'Schedule missing steps' });
+    fireEvent.click(button);
+    await waitFor(() => expect(host.toasts.at(-1)?.message).toContain('approve scheduled checks'));
+    expect(createdJobs).toHaveLength(0);
+    permissions.scheduled = true;
+    fireEvent.click(button);
+    await waitFor(() => expect(createdJobs).toHaveLength(4));
+    expect(await screen.findByRole('heading', { name: 'Agent drop' })).toBeTruthy();
+  } finally {
+    permissions.scheduled = true;
+  }
 });

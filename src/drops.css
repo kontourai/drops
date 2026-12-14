@@ -10,6 +10,7 @@
   --d-warn: #f6c57a;
   box-sizing: border-box;
   min-height: 100%;
+  overflow-wrap: anywhere;
   padding: 24px clamp(16px, 3vw, 32px) 40px;
   display: flex;
   flex-direction: column;
@@ -37,18 +38,18 @@
 .drops-primary { background: var(--d-accent); color: var(--d-on-accent); border: 0; font-weight: 600; }
 .drops-primary:disabled { opacity: .6; cursor: default; }
 .drops-ghost { background: transparent; color: var(--d-text); border: 1px solid var(--d-line); }
-.drops-danger { color: #ffb4b4; }
+.drops-danger { color: var(--d-text); }
 .drops :focus-visible { outline: 2px solid var(--k-focus, var(--d-accent)); outline-offset: 2px; }
 .drops-card { background: var(--d-panel); border: 1px solid var(--d-line); border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .drops-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.drops-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+.drops-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; align-items: start; }
 .drops-hero { grid-row: span 2; }
 .drops-kicker { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--d-muted); }
 .drops-hero h2 { font-size: 22px; margin: 2px 0; }
 .drops-muted { color: var(--d-muted); }
 .drops-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .drops-chip { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--d-line); color: var(--d-muted); text-transform: capitalize; }
-.drops-chip-blue { color: var(--d-blue); border-color: #2b4466; }
+.drops-chip-blue { color: var(--d-text); border-color: var(--d-line); }
 .drops-count { font: 600 clamp(36px, 6vw, 56px)/1 var(--k-font-mono, ui-monospace, monospace); letter-spacing: -.02em; }
 .drops-phases { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; font-size: 12px; color: var(--d-muted); }
 .drops-phases li { display: flex; flex-direction: column; gap: 6px; }
@@ -104,6 +105,11 @@
 .drops-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 768px) {
   .drops-hero { grid-row: auto; }
+  .drops-ask { flex-wrap: wrap; min-width: 0; }
+  .drops-ask input { flex: 1 1 190px; }
+  .drops-field, .drops-pick fieldset, .drops-times label { min-width: 0; }
+  .drops-actions button { white-space: normal; }
+  .drops-times input[type='datetime-local'] { width: 100%; }
   .drops-phases { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 

@@ -7,7 +7,7 @@ page and tells you when it's your turn. **You** check out.
 
 ## A complete Station plugin to learn from
 
-Drops uses every part a Station plugin can have, and each part is tested.
+Drops combines a pane, an agent, skills and a bundled tool server.
 [**Anatomy of a Station plugin**](docs/station-plugin-anatomy.md) walks
 through them:
 
@@ -27,7 +27,7 @@ To make your own, see [Make your own from this](docs/station-plugin-anatomy.md#m
 | | |
 |---|---|
 | **Finds the details** | It reads a product page and finds the platform (Shopify, WooCommerce, BigCommerce, Salesforce Commerce, Magento, Squarespace), the waiting room (Queue-it, Cloudflare, Akamai), the variants with their ids, and the release time. It shows the evidence for each time it finds. |
-| **Fills the cart** | It builds the platform's own public cart link. On Shopify that is `/cart/<variant>:<qty>?storefront=true`, which opens a filled cart. |
+| **Prepares a cart link** | It builds the platform's own public cart link. On Shopify that is `/cart/<variant>:<qty>?storefront=true`, which opens a filled cart. |
 | **Plans** | It schedules steps for 24 h, 30 min and 10 min before the release and at release time. For a restock it checks the page every 10 minutes instead. |
 | **Keeps you ready** | It keeps a checklist: signed in, address, payment. |
 | **Reads the line** | It reads the waiting room: your place in line, the estimated wait, and when it's your turn. |
@@ -37,8 +37,8 @@ session, uses proxies or gets around a waiting room.
 
 ## Two ways to set up a drop
 
-- **Guided.** In the pane, choose **Add drop** and paste a link. Then pick the size, confirm the time and save.
-- **Ask the agent.** Tell the Drops agent, for example, *"Set up the Runner 9 drop: https://…, size 9.5"*. It calls the same tools and schedules the steps through Station's scheduler.
+- **Guided.** In the pane, choose **Add drop** and paste a link. Choose **Look up** or **Enter details manually** to skip the store read. Pick the size, confirm the time and save.
+- **Ask the agent.** Tell the Drops agent, for example, *"Set up the Runner 9 drop: https://…, size 9.5"*. After the agent saves it, choose **Refresh**, select the drop and choose **Schedule missing steps**. This also recovers a partial schedule without duplicating matching jobs.
 
 ## Agent tools
 
@@ -56,10 +56,9 @@ These are served by `server/drops-mcp.mjs`:
 
 Bad input gets back `{ "refused": true, "message": "…" }`.
 
-**Stores that refuse servers.** Most Shopify stores answer 429 to anything
-that isn't a browser, and Drops doesn't pretend to be one. Instead it answers
-`{ "blocked": true, "readInBrowser": [...], "partial": {...} }`. The agent
-then reads the page in your Station browser and passes what it saw as `page`
+**Stores that refuse servers.** When a store requires a browser, Drops returns
+`{ "blocked": true, "readInBrowser": [...], "partial": {...} }`. An agent with approved browser tools
+can read the page in your Station browser and passes what it saw as `page`
 (`{ title, text }` from `browser_snapshot`). The variant id comes from the
 store's own address after a size is picked (`?variant=<id>`). In the pane,
 choose **Let the agent read it**, or **Fill it in myself** and paste that link.
@@ -83,18 +82,44 @@ tooling         dev dependencies; the plugin's package.json has none, because St
 npm run package   # writes out/station-drops: only what Station installs
 ```
 
-Then in Station go to **Apps › Library › Install plugin**, paste the
-`out/station-drops` path, review and install. Then:
+1. Set up a **Station engine** model connection. Choose a model that supports
+   tool calls for chat and scheduled checks. The pane calls the Station engine's
+   tool API. Binding Drops to an external Claude Code or Codex engine can
+   leave the agent visible while its tool calls return 404.
+2. For a sidebar app, turn on the **Plugin apps** Feature Preview. In
+   **Apps › Library › Install plugin**, paste the absolute path to
+   `out/station-drops`. Use this same path for updates. If **Plugin Agent
+   engine choice** is on, choose **Station** for Drops in the install preview.
+3. Review the permissions and install. In **Apps › Library › Drops** choose
+   **Add to my apps**. Without the preview, use **Workspace views › + Add pane**
+   in a project. If a configuration change interrupts loading, choose **Refresh**.
 
-1. **Open it.** With the **Plugin apps** Feature Preview on, open
-   **Apps › Library › Drops** and choose **Add to my apps** beside the Drops
-   pane. Drops gets its own row under **Apps** in the sidebar, with no project
-   needed. On a Station without that preview, open a project and under
-   **Workspace views** choose **+ Add pane › Drops**.
-2. **Pick the agent's engine.** If Station shows *Agent "Drops" needs setup*,
-   open **Agents › Drops** and choose an engine you have (Claude Code, Codex
-   or a Station model connection). Stations built after 8 December 2026 keep
-   this choice when Drops updates; older ones reset it.
+### Scheduled checks
+
+Station requires a separate operator decision before a plugin agent can run
+tools unattended. With the selected Station's URL in `STATION_URL` and its
+operator credential in `STATION_TOKEN`, run these from the Drops checkout.
+
+```sh
+node scripts/scheduled-checks.mjs            # inspect effective permissions
+node scripts/scheduled-checks.mjs --enable   # allow drops_get, drops_check and drops_plan
+node scripts/scheduled-checks.mjs --disable  # remove those three permissions
+```
+
+Enable only if you want the Drops agent to read saved drops, plan steps and
+check their pages without prompting. Checks write stock and timing changes to
+the local timeline. These permissions apply to all unattended runs of this
+agent. The helper preserves other permissions. Browser interaction still needs
+a person. The pane saves the drop even if scheduling is unavailable. After
+enabling checks, choose **Retry scheduling** or **Schedule missing steps**.
+
+A restock watch checks the selected variants every ten minutes. A different
+size becoming available won't trigger a stock alert. Browser-only stores need
+an approved browser session or a page observation from you. Keep the original
+waiting-room tab open. A scheduled reminder alone cannot confirm your position.
+**Remove drop and matching steps** deletes outstanding jobs that match the
+current plan. Review edited or older jobs in **Automations**, including after
+changing a release time or removing a drop through the agent.
 
 ## Develop
 
@@ -116,10 +141,12 @@ Use an isolated instance: its own home and ports, never your everyday Station.
 STATION_URL=http://127.0.0.1:<port> STATION_TOKEN=<paired credential> node scripts/station-smoke.mjs
 ```
 
-This installs the plugin from a clean copy, then checks the pane bundle and the
-agent. Through Station's own routes it adds a drop, reads a waiting room, plans
-jobs, creates and deletes a scheduler job, refuses a loopback URL and removes
-the drop.
+Enable **Plugin apps** and configure a Station model connection first.
+The smoke test installs or updates the staged package and adds the sidebar app.
+It checks agent health, the pane bundle, variant selection, readiness, a queue
+transition, four timed jobs, a repeating job and loopback refusal. It removes
+the test jobs and drops. It leaves the plugin and app installed. It does not
+grant unattended access, run the jobs or contact a retailer.
 
 ## License
 

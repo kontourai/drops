@@ -149,12 +149,20 @@ test('a restock watch reports the change from sold out to in stock, once', async
   expect(jobs).toEqual([expect.objectContaining({ schedule: { kind: 'every', everyMs: 600_000 } })]);
 
   expect((await call('drops_check', { id: drop.id })).changes).toEqual([]);
+  const unrelated = structuredClone(productJson);
+  unrelated.variants[0].available = true;
+  const otherSize = await call('drops_check', { id: drop.id, page: { html: fixture('shopify-product.html'), productJson: JSON.stringify(unrelated) } });
+  expect(otherSize.summary.available).toBe(false);
+  expect(otherSize.changes.some((c: { kind: string }) => c.kind === 'available')).toBe(false);
   productJson.variants[2].available = true;
   const back = await call('drops_check', { id: drop.id });
   expect(back.changes.map((c: { kind: string }) => c.kind)).toEqual(['available']);
   expect(back.checkoutUrl).toBe(`${origin}/cart/4403:1?storefront=true`);
   expect((await call('drops_check', { id: drop.id })).changes).toEqual([]);
   expect((await call('drops_get', { id: drop.id })).status).toBe('live');
+  const gone = await call('drops_check', { id: drop.id, page: { html: fixture('shopify-product.html'), productJson: JSON.stringify(unrelated) } });
+  expect(gone.changes[0].kind).toBe('sold-out');
+  expect((await call('drops_get', { id: drop.id })).status).toBe('watching');
 });
 
 test('a store that refuses servers: blocked with browser steps, then read from what the browser showed', async () => {

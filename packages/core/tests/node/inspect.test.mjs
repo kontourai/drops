@@ -117,3 +117,19 @@ test('what a browser showed is enough: outline text for time, title and state; t
   const odd = analyzePage({ url: 'https://x.example/p', text: 'Opens <script>alert(1)</script> December 12 at 10 AM ET' }, { now: NOW });
   assert.equal(odd.times[0]?.at, '2026-12-12T15:00:00.000Z');
 });
+
+test('a watch reports first observed stock, including after a failed read, only for a confirmed selection', () => {
+  const report = analyzePage({
+    url: 'https://shop.example.com/products/shoe',
+    productJson: JSON.stringify({ variants: [{ id: 10, available: true }, { id: 11, available: false }] }),
+  });
+  const at = '2026-12-08T17:00:00Z';
+  const check = (ids, previous = null) => summarizeCheck({ ok: true, report }, previous, at, ids);
+  assert.equal(check(['10']).changes[0].kind, 'available');
+  assert.equal(check(['10', '11']).summary.available, false);
+  assert.equal(check(['12']).summary.available, null);
+  const failed = summarizeCheck({ ok: false, error: 'timeout' }, null, at);
+  const back = check(['10'], failed.summary);
+  assert.equal(back.changes[0].kind, 'available');
+  assert.deepEqual(check(['10'], back.summary).changes, []);
+});

@@ -29,7 +29,7 @@ test('the pane renderer, agent and MCP server ids line up across files', () => {
   const [serverName] = Object.keys(mcp.mcpServers);
   const serverId = `agent-plugin-${createHash('sha256').update(`${plugin.name}\0${serverName}`).digest('hex').slice(0, 24)}`;
   expect(TOOL_PREFIX).toBe(`${serverId}_`);
-  expect(agent.tools.mcpServers).toContain(serverId);
+  expect(agent.tools.mcpServers).toEqual([serverId]);
   expect(mcp.mcpServers[serverName].args).toEqual(['${PLUGIN_ROOT}/server/drops-mcp.mjs']);
 });
 
@@ -39,6 +39,8 @@ test('auto-approved tools exist; adding, changing and removing drops still ask',
   expect(drops.sort()).toEqual(['drops_check', 'drops_checkout_link', 'drops_get', 'drops_inspect', 'drops_list', 'drops_plan', 'drops_read_page', 'drops_readiness']);
   expect(approved.filter((t) => !t.startsWith(TOOL_PREFIX))).toEqual(['station-browser_browser_status']);
   expect(approved).not.toContain(`${TOOL_PREFIX}drops_remove`);
+  expect(agent.tools.unattendedAutoApprove).toBeUndefined();
+  expect(agent.prompt).toContain('Schedule missing steps');
   expect(agent.prompt).toMatch(/Never add to cart, check out/);
 });
 

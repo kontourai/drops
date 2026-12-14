@@ -1,9 +1,7 @@
 # Anatomy of a Station plugin, by example
 
-Drops is a complete Station plugin with every kind of part a plugin can
-have, so it doubles as a worked example. This page walks through each part:
-the file that shows it, and what we learned building it. Everything here is
-tested; the test that proves each point is linked from it.
+Drops combines a pane, a bundled tool server, an agent and skills. This guide
+shows how the parts fit together and where to test each one.
 
 ```mermaid
 flowchart LR
@@ -18,7 +16,7 @@ flowchart LR
   pane -- "useSendToChat('drops:drops')" --> agent
   pane -- "createJob()" --> sched[(Station scheduler)]
   agent -- "agent-plugin-…_drops_*" --> server
-  agent -- "station-control add_job" --> sched
+  agent -. "add_job when available" .-> sched
   agent -- "browser_open / browser_snapshot" --> browser[[Station browser]]
   sched -- "runs a prompt at T-minus" --> agent
   server --> core
@@ -104,10 +102,9 @@ prompt, its tool servers (`mcpMode: "add"` keeps the harness's own integrations 
 runs without asking. [`skills/`](../skills) holds portable skills for the
 two jobs, setup and watch, written as numbered steps that call the tools.
 
-- **Don't list `station-browser` in `mcpServers`.** It is built in for Claude
-  agents, and naming it made Station fail to load the agent's tools. Its tools
-  prompt for approval every time except `browser_status`; one "Allow the
-  Station browser for this session" covers a whole session.
+- **Browser access depends on the host.** Listing the built-in browser server
+  in the manifest cannot add browser support to an engine. Ask the person
+  for a page observation when the session lacks browser tools or approval.
 - **The pane hands work to the agent** with `useSendToChat('drops:drops')`:
   "Set up with agent", "Watch with agent", "Let the agent read it".
 
@@ -118,7 +115,13 @@ A plugin can't run code on a timer. Instead `drops_plan`
 scheduler jobs, and either caller creates them:
 
 - the pane with `createJob(apiBase, job)` from `@kontourai/station-sdk/client`;
-- the agent with `station-control`'s `add_job`.
+- the agent with `add_job` when the session offers Station Control. Otherwise
+  the person chooses **Schedule missing steps** in the pane.
+
+The pane checks for explicit [operator approval](../README.md#scheduled-checks)
+before scheduling. Station ignores unattended permissions supplied by the
+plugin itself. A successful job creation alone cannot establish that the
+agent can use its tools at run time.
 
 Each job is `{ kind: "at", timeMs, deleteAfterRun: true }` (or `every` for a
 restock) whose prompt tells the agent exactly which tools to call, with the
@@ -165,19 +168,17 @@ install does.
   Preview on, **Apps › Library** offers **Add to my apps**. That gives it a
   sidebar row that opens it full-screen. Setting `contextRequirement.project:
   true` instead would limit it to a project's **Workspace views › + Add pane**.
-- **A plugin agent has no engine of its own.** Without `execution`, it runs on
-  Station's managed engine, which needs a model connection. On a Station
-  that uses Claude Code or Codex instead, the agent stays *needs setup* until
-  the person picks an engine under **Agents**. Station keeps that choice
-  across plugin updates. Don't hard-code a connection
-  id in `agent.json`: the ids belong to each person's Station.
+- **Choose the Station engine for Drops.** The SDK's `callTool` looks up a
+  running Station agent. An external engine may appear in the catalog without
+  a Station tool runtime. Configure a model connection and choose Station at
+  install time. Never embed a person's connection id in a plugin.
 
 ## 10. Testing against a real Station
 
 [`scripts/station-smoke.mjs`](../scripts/station-smoke.mjs) installs the plugin
 into a running Station and drives it only through Station's routes: preview,
-install, pane bundle, agent config, tool calls, a scheduler job, and a
-refused address.
+install, personal app, pane bundle, agent health, tool calls, timed and
+repeating scheduler jobs, and a refused address. Enable **Plugin apps** first.
 
 Run it against an **isolated** instance, with its own home and ports, never
 your everyday Station. A tool route needs a launchable model for the agent to
