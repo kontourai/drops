@@ -87,8 +87,6 @@
 .drops-pick { display: flex; flex-direction: column; gap: 16px; }
 .drops-pick fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .drops-pick legend { font-size: 13px; color: var(--d-muted); margin-bottom: 8px; }
-.drops-found { display: flex; gap: 14px; align-items: center; }
-.drops-found img, .drops-thumb { width: 64px; height: 64px; border-radius: 10px; object-fit: cover; background: var(--d-line); flex-shrink: 0; }
 .drops-segment, .drops-variants, .drops-times { display: flex; flex-wrap: wrap; gap: 8px; }
 .drops-times { flex-direction: column; }
 .drops-segment label, .drops-variants label, .drops-times label {

@@ -19,7 +19,7 @@ const report: InspectReport = {
   platform: { value: 'shopify', evidence: [] },
   queueSystem: { value: 'queue-it', evidence: [] },
   product: {
-    name: 'Runner 9 "Dune"', url: '', handle: 'runner-9-dune', productId: '9001', currency: 'USD', image: null, available: false,
+    name: 'Runner 9 "Dune"', url: '', handle: 'runner-9-dune', productId: '9001', currency: 'USD', image: 'https://cdn.example.com/runner.png', available: false,
     variants: [
       { id: '4401', title: '9', available: false, priceMinor: 18000, sku: null },
       { id: '4402', title: '9.5', available: false, priceMinor: 18000, sku: null },
@@ -74,6 +74,8 @@ test('guided add: paste a URL, pick size and time, save; the plan is scheduled a
   fireEvent.click(screen.getByRole('button', { name: 'Look up' }));
 
   await screen.findByText('Waiting room: queue-it');
+  expect(screen.getByText('shop.example.com')).toBeTruthy();
+  expect(document.querySelector('.drops-pick img')).toBeNull();
   expect(calls[0]).toEqual({ op: 'inspect', args: { url: report.url, timeZone: 'America/New_York' } });
   expect((screen.getByRole('radio', { name: /Queue at a set time/ }) as HTMLInputElement).checked).toBe(true);
   expect(screen.getByText('“availabilityStarts: 2026-12-12T10:00:00-05:00”')).toBeTruthy();
@@ -297,4 +299,21 @@ test('an agent reload retries local reads once and never replays a save', async 
   await expect(api.get('test')).rejects.toThrow('Conflict');
   await expect(api.add({ url: report.url, kind: 'restock' })).rejects.toThrow('Conflict');
   expect(host.toolCalls.map((call) => call.tool.split('_').at(-1))).toEqual(['list', 'list', 'get', 'get', 'add']);
+});
+
+test('a failed recheck stops presenting the previous restock as available', async () => {
+  const { api, drops } = fakeApi();
+  const { drop } = await api.add({ name: 'Runner', url: report.url, kind: 'restock' });
+  const check = { at: new Date(NOW).toISOString(), available: true, availableVariants: 1, opensAt: null, fingerprint: 'demo', error: null };
+  drops.set(drop.id, { ...drop, status: 'live', lastCheck: check });
+  render(<DropsWorkspace api={api} now={() => NOW} />);
+  await screen.findByText('In stock');
+  const current = () => screen.getByRole('list', { name: 'Progress' }).querySelector('[aria-current="step"]')?.textContent;
+  expect(current()).toBe('Your turn');
+  drops.set(drop.id, { ...drop, status: 'live', lastCheck: { ...check, error: 'Store refused this read.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await screen.findByText('Check failed');
+  expect(screen.queryByText('In stock')).toBeNull();
+  expect(screen.getByText('Store refused this read.')).toBeTruthy();
+  expect(current()).toBe('Watch');
 });

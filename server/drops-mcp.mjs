@@ -22189,12 +22189,12 @@ ${page.text}`.slice(0, 2e5);
   }
   const place = number4(text, /(?:number in line|queue (?:number|position)|position in (?:line|queue))[^\d]{0,20}(\d{1,3}(?:[, .]\d{3})+|\d{1,13})/i);
   const ahead = number4(text, /(\d{1,3}(?:,\d{3})+|\d{1,10})\s+(?:people|users|visitors) ahead of you/i);
-  const position = place ?? ahead;
+  const shown = place ?? ahead;
   const waitMinutes = number4(text, /(?:estimated )?wait(?:ing)? time[^\d]{0,30}(\d{1,4})\s*(?:min|minutes)/i) ?? (/(?:wait(?:ing)? time)[^\n]{0,30}(?:less than a minute|under a minute)/i.test(text) ? 0 : null);
   const personsTurn = state === "available" || state === "cart" || state === "checkout" || state === "needs-person";
   const headline = {
     "pre-queue": "You are in the waiting room before the sale starts.",
-    "waiting-room": position !== null ? `In line: ${place === null ? "" : "position "}${position.toLocaleString("en-US")}${place === null ? " ahead" : ""}${waitMinutes !== null ? `, about ${waitMinutes} min` : ""}.` : "In line. The page moves on its own.",
+    "waiting-room": shown !== null ? `In line: ${place === null ? "" : "position "}${shown.toLocaleString("en-US")}${place === null ? " ahead" : ""}${waitMinutes !== null ? `, about ${waitMinutes} min` : ""}.` : "In line. The page moves on its own.",
     available: "Your turn: the product can be added to the cart now.",
     "sold-out": "The page says it is sold out.",
     "not-yet": "Not on sale yet.",
@@ -22203,7 +22203,7 @@ ${page.text}`.slice(0, 2e5);
     "needs-person": "The site wants a person to complete a check.",
     unknown: "Could not tell what this page is showing."
   }[state];
-  return { state, personsTurn, position, waitMinutes, evidence, headline };
+  return { state, personsTurn, position: place, peopleAhead: ahead, waitMinutes, evidence, headline };
 }
 
 // packages/core/src/plan.ts
@@ -23792,7 +23792,7 @@ function brief(drop, now) {
     minutesUntilOpen: opens !== null ? Math.round((opens - now) / 6e4) : null,
     ready: `${drop.readiness.filter((r) => r.state === "ready").length}/${drop.readiness.length}`,
     checkoutUrl: drop.checkout?.url ?? null,
-    available: drop.lastCheck?.available ?? null
+    available: drop.lastCheck?.error ? null : drop.lastCheck?.available ?? null
   };
 }
 function createServer(deps) {
@@ -23904,14 +23904,15 @@ function createServer(deps) {
       const drop = await store.get(id);
       if (!drop) throw new DropInputError(`No drop with id "${id}".`);
       const result = page ? { ok: true, report: analyzePage({ url: url2 ?? drop.url, ...page }, { now: now(), defaultTimeZone: drop.timeZone }) } : await inspectUrl(drop.url, { fetcher, now, defaultTimeZone: drop.timeZone });
-      if (!result.ok && result.blocked) {
-        return { blocked: true, message: result.blocked.message, readInBrowser: result.blocked.readInBrowser, checkoutUrl: drop.checkout?.url ?? null };
-      }
       const { summary, changes } = summarizeCheck(result, drop.lastCheck, new Date(now()).toISOString(), drop.items.map((item) => item.variantId));
       await store.setCheck(id, summary);
       for (const change of changes) {
+        if (change.kind === "error" && drop.lastCheck?.error === summary.error) continue;
         const stockStatus = change.kind === "available" ? "live" : change.kind === "sold-out" ? "watching" : void 0;
         await store.record(id, `check:${change.kind}`, change.note, drop.kind === "restock" ? stockStatus : void 0);
+      }
+      if (!result.ok && result.blocked) {
+        return { blocked: true, message: result.blocked.message, readInBrowser: result.blocked.readInBrowser, checkoutUrl: drop.checkout?.url ?? null };
       }
       const msUntil = drop.opensAt ? Date.parse(drop.opensAt) - now() : null;
       return {

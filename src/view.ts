@@ -6,8 +6,8 @@ export const PHASES = ['Watch', 'Prepare', 'Waiting room', 'In line', 'Your turn
 export function phaseIndex(status: Drop['status'], msUntilOpen: number | null): number {
   switch (status) {
     case 'in-queue':
-    case 'live':
       return 3;
+    case 'live':
     case 'your-turn':
     case 'checkout':
       return 4;
@@ -55,4 +55,8 @@ export function money(minor: number | null, currency: string | null): string | n
   } catch {
     return (minor / 100).toFixed(2);
   }
+}
+
+export function stockLabel(available: boolean | null): string {
+  return available === null ? 'Stock unknown' : available ? 'In stock' : 'Out of stock';
 }

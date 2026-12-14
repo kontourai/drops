@@ -160,15 +160,13 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
 
       {step.at === 'pick' && (
         <div className="drops-pick">
-          <div className="drops-found">
-            {step.report.product.image ? <img src={step.report.product.image} alt="" /> : <div className="drops-thumb" aria-hidden="true" />}
-            <div>
-              <strong>{step.report.product.name ?? step.report.title ?? step.report.finalUrl}</strong>
-              <div className="drops-chips">
-                <span className="drops-chip">{step.report.platform.value === 'unknown' ? 'Store: unknown' : step.report.platform.value}</span>
-                {step.report.queueSystem && <span className="drops-chip drops-chip-blue">Waiting room: {step.report.queueSystem.value}</span>}
-                <span className="drops-chip">{step.report.pageState.replace('-', ' ')}</span>
-              </div>
+          <div>
+            <div className="drops-kicker">{new URL(step.report.finalUrl).hostname}</div>
+            <strong>{step.report.product.name ?? step.report.title ?? step.report.finalUrl}</strong>
+            <div className="drops-chips">
+              <span className="drops-chip">{step.report.platform.value === 'unknown' ? 'Store: unknown' : step.report.platform.value}</span>
+              {step.report.queueSystem && <span className="drops-chip drops-chip-blue">Waiting room: {step.report.queueSystem.value}</span>}
+              <span className="drops-chip">{step.report.pageState.replace('-', ' ')}</span>
             </div>
           </div>
 

@@ -84,7 +84,7 @@ export function brief(drop: Drop, now: number) {
     minutesUntilOpen: opens !== null ? Math.round((opens - now) / 60_000) : null,
     ready: `${drop.readiness.filter((r) => r.state === 'ready').length}/${drop.readiness.length}`,
     checkoutUrl: drop.checkout?.url ?? null,
-    available: drop.lastCheck?.available ?? null,
+    available: drop.lastCheck?.error ? null : drop.lastCheck?.available ?? null,
   };
 }
 
@@ -211,14 +211,15 @@ export function createServer(deps: ServerDeps): McpServer {
         const result: InspectResult = page
           ? { ok: true, report: analyzePage({ url: url ?? drop.url, ...page }, { now: now(), defaultTimeZone: drop.timeZone }) }
           : await inspectUrl(drop.url, { fetcher, now, defaultTimeZone: drop.timeZone });
-        if (!result.ok && result.blocked) {
-          return { blocked: true, message: result.blocked.message, readInBrowser: result.blocked.readInBrowser, checkoutUrl: drop.checkout?.url ?? null };
-        }
         const { summary, changes } = summarizeCheck(result, drop.lastCheck, new Date(now()).toISOString(), drop.items.map((item) => item.variantId));
         await store.setCheck(id, summary);
         for (const change of changes) {
+          if (change.kind === 'error' && drop.lastCheck?.error === summary.error) continue;
           const stockStatus = change.kind === 'available' ? 'live' : change.kind === 'sold-out' ? 'watching' : undefined;
           await store.record(id, `check:${change.kind}`, change.note, drop.kind === 'restock' ? stockStatus : undefined);
+        }
+        if (!result.ok && result.blocked) {
+          return { blocked: true, message: result.blocked.message, readInBrowser: result.blocked.readInBrowser, checkoutUrl: drop.checkout?.url ?? null };
         }
         const msUntil = drop.opensAt ? Date.parse(drop.opensAt) - now() : null;
         return {

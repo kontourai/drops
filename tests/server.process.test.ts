@@ -185,8 +185,12 @@ test('a store that refuses servers: blocked with browser steps, then read from w
 
   const { drop } = await call('drops_add', { url: `${url}?variant=7788`, kind: 'restock', items: [{ variantId: '7788', quantity: 1 }] });
   expect(drop).toMatchObject({ name: 'Guarded Shoe', platform: 'shopify' });
+  const stock = await call('drops_check', { id: drop.id, page: { productJson: JSON.stringify({ variants: [{ id: 7788, available: true }] }) } });
+  expect(stock.summary.available).toBe(true);
   const check = await call('drops_check', { id: drop.id });
   expect(check).toMatchObject({ blocked: true, checkoutUrl: `${origin}/cart/7788:1?storefront=true` });
+  expect((await call('drops_get', { id: drop.id })).lastCheck.error).toContain('429');
+  expect(await call('drops_list')).toContainEqual(expect.objectContaining({ id: drop.id, available: null }));
   const fromBrowser = await call('drops_check', { id: drop.id, url, page: { text: '- heading "Guarded Shoe"\n- button "Add to cart"' } });
   expect(fromBrowser.summary.error).toBeNull();
   await call('drops_remove', { id: drop.id });

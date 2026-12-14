@@ -23,6 +23,7 @@ export interface PageClassification {
   /** True when it is now the person's move: buy, or clear a check only they can. */
   readonly personsTurn: boolean;
   readonly position: number | null;
+  readonly peopleAhead: number | null;
   readonly waitMinutes: number | null;
   readonly evidence: readonly Evidence[];
   /** One plain sentence for a notification. */
@@ -83,14 +84,14 @@ export function classifyPage(page: PageObservation): PageClassification {
   }
   const place = number(text, /(?:number in line|queue (?:number|position)|position in (?:line|queue))[^\d]{0,20}(\d{1,3}(?:[, .]\d{3})+|\d{1,13})/i);
   const ahead = number(text, /(\d{1,3}(?:,\d{3})+|\d{1,10})\s+(?:people|users|visitors) ahead of you/i);
-  const position = place ?? ahead;
+  const shown = place ?? ahead;
   const waitMinutes = number(text, /(?:estimated )?wait(?:ing)? time[^\d]{0,30}(\d{1,4})\s*(?:min|minutes)/i)
     ?? (/(?:wait(?:ing)? time)[^\n]{0,30}(?:less than a minute|under a minute)/i.test(text) ? 0 : null);
 
   const personsTurn = state === 'available' || state === 'cart' || state === 'checkout' || state === 'needs-person';
   const headline = {
     'pre-queue': 'You are in the waiting room before the sale starts.',
-    'waiting-room': position !== null ? `In line: ${place === null ? '' : 'position '}${position.toLocaleString('en-US')}${place === null ? ' ahead' : ''}${waitMinutes !== null ? `, about ${waitMinutes} min` : ''}.` : 'In line. The page moves on its own.',
+    'waiting-room': shown !== null ? `In line: ${place === null ? '' : 'position '}${shown.toLocaleString('en-US')}${place === null ? ' ahead' : ''}${waitMinutes !== null ? `, about ${waitMinutes} min` : ''}.` : 'In line. The page moves on its own.',
     available: 'Your turn: the product can be added to the cart now.',
     'sold-out': 'The page says it is sold out.',
     'not-yet': 'Not on sale yet.',
@@ -99,5 +100,5 @@ export function classifyPage(page: PageObservation): PageClassification {
     'needs-person': 'The site wants a person to complete a check.',
     unknown: 'Could not tell what this page is showing.',
   }[state];
-  return { state, personsTurn, position, waitMinutes, evidence, headline };
+  return { state, personsTurn, position: place, peopleAhead: ahead, waitMinutes, evidence, headline };
 }

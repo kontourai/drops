@@ -3,7 +3,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { Drop } from '../packages/core/src/types.js';
 import { AddDrop } from './AddDrop.js';
 import { AGENT, type DropBrief, type DropsApi, stationApi } from './api.js';
-import { countdown, KIND_LABEL, NEXT_STATE, PHASES, phaseIndex, whenLabel } from './view.js';
+import { countdown, KIND_LABEL, NEXT_STATE, PHASES, phaseIndex, stockLabel, whenLabel } from './view.js';
 
 const STATE_LABEL = { ready: 'Ready', check: 'Check', later: 'Later', unknown: 'To do' } as const;
 
@@ -86,7 +86,10 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
   }
 
   const msUntil = detail?.opensAt ? Date.parse(detail.opensAt) - now : null;
-  const phase = detail ? phaseIndex(detail.status, msUntil) : 0;
+  const check = detail?.lastCheck;
+  const unconfirmed = detail?.kind === 'restock' && detail.status === 'live' && (check?.error || !check?.available);
+  const phase = detail && !unconfirmed ? phaseIndex(detail.status, msUntil) : 0;
+  const stock = !check ? 'Not checked' : check.error ? 'Check failed' : stockLabel(check.available);
 
   return (
     <main className="drops">
@@ -134,7 +137,8 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
               </div>
               <span className="drops-chip drops-chip-blue">{KIND_LABEL[detail.kind]}</span>
             </div>
-            <div className="drops-count" aria-live="off">{detail.kind === 'restock' ? (detail.lastCheck?.available ? 'In stock' : 'Watching') : countdown(msUntil)}</div>
+            <div className="drops-count" aria-live="off">{detail.kind === 'restock' ? stock : countdown(msUntil)}</div>
+            {check?.error && <p className="drops-error">{check.error}</p>}
             <ol className="drops-phases" aria-label="Progress">
               {PHASES.map((label, i) => (
                 <li key={label} className={i < phase ? 'past' : i === phase ? 'now' : ''} aria-current={i === phase ? 'step' : undefined}>
@@ -215,13 +219,13 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
 
       {drops && drops.length > 0 && (
         <section aria-labelledby="list-h">
-          <h2 id="list-h" className="drops-sub">Watching</h2>
+          <h2 id="list-h" className="drops-sub">Saved drops</h2>
           <ul className="drops-list">
             {drops.map((d) => (
               <li key={d.id}>
                 <button type="button" aria-pressed={d.id === selected} onClick={() => setSelected(d.id)}>
                   <strong>{d.name}</strong>
-                  <span>{d.opensAt ? countdown(Date.parse(d.opensAt) - now) : d.available ? 'In stock' : 'Watching'}</span>
+                  <span>{d.opensAt ? countdown(Date.parse(d.opensAt) - now) : stockLabel(d.available)}</span>
                   <small>{d.retailer} · ready {d.ready}</small>
                 </button>
               </li>
