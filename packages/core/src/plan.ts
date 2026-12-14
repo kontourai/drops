@@ -17,9 +17,9 @@ export function planTriggers(opensAtMs: number | null, kind: DropKind, leadMinut
       id: `t-${lead}m`,
       offsetMinutes: lead,
       purpose: 'open-session',
-      summary: kind === 'registered' ? 'Open the presale page and have your code ready' : 'Open the page in a Browser pane and join the waiting room',
+      summary: kind === 'registered' ? 'Open the presale page and have your code ready' : 'Open the product page and check for a waiting room',
     },
-    { id: 't-0', offsetMinutes: 0, purpose: 'confirm-queue', summary: 'Confirm you are in line and start watching' },
+    { id: 't-0', offsetMinutes: 0, purpose: 'confirm-queue', summary: 'Check availability or queue status' },
   ];
   return steps
     .map((s) => ({ ...s, atMs: opensAtMs - s.offsetMinutes * 60_000 }))
@@ -43,7 +43,7 @@ export function readinessTemplate(kind: DropKind, platform: Platform, queue: Que
   if (kind !== 'restock') {
     items.push({
       id: 'session',
-      label: 'Waiting room joined early',
+      label: queue ? 'Waiting room joined early' : 'Product page open',
       state: 'later',
       detail: queue && queue !== 'unknown' ? 'Arrivals before the open are put in random order.' : 'Opened at the T-minus step.',
     });

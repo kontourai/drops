@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "drops",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Get ready for limited online releases: watch for open times and restocks, prepare a checklist and a pre-filled cart, join waiting rooms early and get alerted when it is your turn. You check out yourself.",
   "license": "Apache-2.0",
   "extensions": {

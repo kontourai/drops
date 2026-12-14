@@ -3,15 +3,19 @@ import type { TimeCandidate } from './types.js';
 
 /** Common retail abbreviations mapped to the IANA zone they are usually announced in. */
 export const ZONE_ABBREVIATIONS: Readonly<Record<string, string>> = {
+  EASTERN: 'America/New_York',
   ET: 'America/New_York',
   EST: 'America/New_York',
   EDT: 'America/New_York',
+  CENTRAL: 'America/Chicago',
   CT: 'America/Chicago',
   CST: 'America/Chicago',
   CDT: 'America/Chicago',
+  MOUNTAIN: 'America/Denver',
   MT: 'America/Denver',
   MST: 'America/Denver',
   MDT: 'America/Denver',
+  PACIFIC: 'America/Los_Angeles',
   PT: 'America/Los_Angeles',
   PST: 'America/Los_Angeles',
   PDT: 'America/Los_Angeles',

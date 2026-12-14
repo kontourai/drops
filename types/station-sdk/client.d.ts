@@ -9,12 +9,14 @@ export function listJobs(apiBase: string): Promise<Array<{
   ownerNeeded?: string;
   monitor?: unknown;
   eventTrigger?: unknown;
-  target?: unknown;
+  target?: { kind: string; agent?: string; workspace?: unknown };
   projectId?: string;
   provider?: string;
 }>>;
 export function deleteJob(apiBase: string, name: string): Promise<unknown>;
 export function getAgent(apiBase: string, slug: string): Promise<{
   plugin?: string;
-  toolsConfig?: { unattendedAutoApprove?: string[] };
+  execution?: { agentConnectionId?: string };
+  toolsConfig?: { mcpServers?: string[]; unattendedAutoApprove?: string[] };
 }>;
+export function authenticatedFetch(url: string, init: RequestInit): Promise<Response>;

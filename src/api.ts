@@ -1,5 +1,5 @@
 import { callTool } from '@kontourai/station-sdk';
-import { createJob, deleteJob, getAgent, listJobs } from '@kontourai/station-sdk/client';
+import { authenticatedFetch, createJob, deleteJob, getAgent, listJobs } from '@kontourai/station-sdk/client';
 import type { CartItem, Drop, DropKind, NotifyChannel, ReadinessState } from '../packages/core/src/types.js';
 import type { BlockedRead, InspectReport } from '../packages/core/src/inspect.js';
 
@@ -57,30 +57,26 @@ export interface DropsApi {
   readiness(id: string, item: string, state: ReadinessState): Promise<Drop>;
   plan(id: string): Promise<{ jobs: PlannedJob[] }>;
   schedule(jobs: PlannedJob[]): Promise<number>;
+  scheduled?(id: string): Promise<{ confirmed: number; total: number; external: boolean }>;
 }
 
-// A Station model reload can interrupt the first pane read. The SDK
-// exposes only the HTTP status text. Retry local reads once, never writes.
-async function readStore<T>(name: 'drops_list' | 'drops_get', args?: Record<string, unknown>): Promise<T> {
-  try {
-    return await tool<T>(name, args);
-  } catch (error) {
-    if (!(error instanceof Error) || error.message !== 'Tool call failed: Conflict') throw error;
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    return tool<T>(name, args);
+// External engines have no Station runtime at /agents/:slug/tools. Use
+// Station's MCP UI bridge for this plugin's own tools. Decide the transport
+// before invocation so a write is never replayed after an ambiguous failure.
+async function bridge(apiBase: string, name: string, args: Record<string, unknown>): Promise<unknown> {
+  const response = await authenticatedFetch(apiBase + '/integrations/' + TOOL_PREFIX.slice(0, -1) + '/ui/call', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tool: name, arguments: args }),
+  });
+  const { success, data, error } = await response.json();
+  if (!response.ok || !success || data?.isError || data?.structuredContent?.result === undefined) {
+    throw new Error(typeof error === 'string' ? error : 'Station could not run the Drops tool.');
   }
+  return data.structuredContent.result;
 }
 
-async function tool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
-  let result: unknown;
-  try {
-    result = await callTool(AGENT_ID, `${TOOL_PREFIX}${name}`, args);
-  } catch (error) {
-    if (error instanceof Error && error.message === 'Tool call failed: Not Found') {
-      throw new Error('Drops tools are unavailable. Check that Drops is installed and its agent uses the Station engine with a model connection.');
-    }
-    throw error;
-  }
+function unwrap<T>(result: unknown): T {
   // Drops answers bad input with {refused, message}; plain text is anything unexpected.
   if (typeof result === 'string') throw new Error(result);
   if (result && typeof result === 'object' && (result as { refused?: unknown }).refused === true) {
@@ -91,9 +87,12 @@ async function tool<T>(name: string, args: Record<string, unknown> = {}): Promis
 
 type StationJob = Awaited<ReturnType<typeof listJobs>>[number];
 
-function matches(job: StationJob, plan: PlannedJob) {
+function matches(job: StationJob, plan: PlannedJob, external: boolean) {
+  const target = external
+    ? job.target?.kind === 'dedicated' && job.target.agent === AGENT_ID && !job.target.workspace
+    : !job.target;
   return job.name === plan.name && job.agent === plan.agent && job.prompt === plan.prompt &&
-    job.displayName === plan.displayName && !job.target && !job.projectId &&
+    job.displayName === plan.displayName && target && !job.projectId &&
     job.enabled !== false && !job.ownerNeeded && !job.monitor && !job.eventTrigger &&
     (!job.provider || job.provider === 'built-in') &&
     job.schedule?.kind === plan.schedule.kind &&
@@ -103,25 +102,56 @@ function matches(job: StationJob, plan: PlannedJob) {
 }
 
 export function stationApi(apiBase: string): DropsApi {
+  const agentConfig = async () => {
+    const agent = await getAgent(apiBase, AGENT_ID);
+    if (agent.plugin !== 'drops' || !agent.toolsConfig?.mcpServers?.includes(TOOL_PREFIX.slice(0, -1))) {
+      throw new Error('Check the Drops installation and its tool server in Station.');
+    }
+    return agent;
+  };
+
+  async function tool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+    const agent = await agentConfig();
+    const run = () => agent.execution?.agentConnectionId
+      ? bridge(apiBase, name, args)
+      : callTool(AGENT_ID, TOOL_PREFIX + name, args);
+    let result: unknown;
+    try {
+      result = await run();
+    } catch (error) {
+      if (!['drops_get', 'drops_list'].includes(name) || !(error instanceof Error) || error.message !== 'Tool call failed: Conflict') throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      result = await run();
+    }
+    return unwrap<T>(result);
+  }
+
   const plan = (id: string) => tool<{ jobs: PlannedJob[] }>('drops_plan', { id });
   return {
-    list: () => readStore('drops_list'),
-    get: (id) => readStore('drops_get', { id }),
+    list: () => tool('drops_list'),
+    get: (id) => tool('drops_get', { id }),
     inspect: (url, timeZone, manual) => tool('drops_inspect', { url, timeZone, ...(manual ? { page: {} } : {}) }),
     add: (input) => tool('drops_add', { ...input }),
     async remove(id) {
+      const external = Boolean((await agentConfig()).execution?.agentConnectionId);
       const { jobs } = await plan(id);
       const existing = await listJobs(apiBase);
       for (const plan of jobs) {
-        if (existing.some((job) => matches(job, plan))) await deleteJob(apiBase, plan.name);
+        if (existing.some((job) => matches(job, plan, external))) await deleteJob(apiBase, plan.name);
       }
       return tool('drops_remove', { id });
     },
     check: (id) => tool('drops_check', { id }),
     readiness: (id, item, state) => tool('drops_readiness', { id, item, state }),
     plan,
+    async scheduled(id) {
+      const [{ jobs }, existing, agent] = await Promise.all([plan(id), listJobs(apiBase), agentConfig()]);
+      const external = Boolean(agent.execution?.agentConnectionId);
+      return { external, total: jobs.length, confirmed: jobs.filter((job) => existing.some((j) => matches(j, job, external))).length };
+    },
     async schedule(jobs) {
-      const agent = await getAgent(apiBase, AGENT_ID);
+      const agent = await agentConfig();
+      const external = Boolean(agent.execution?.agentConnectionId);
       const approved = agent.toolsConfig?.unattendedAutoApprove ?? [];
       const required = ['get', 'check', 'plan'].map((name) => `${TOOL_PREFIX}drops_${name}`);
       if (agent.plugin !== 'drops' || !required.every((name) => approved.includes(name))) {
@@ -133,11 +163,14 @@ export function stationApi(apiBase: string): DropsApi {
         try {
           const found = existing.find((j) => j.name === job.name);
           if (found) {
-            if (!matches(found, job)) {
+            if (!matches(found, job, external)) {
               throw new Error(`Review “${job.displayName}” in Automations before scheduling again.`);
             }
           } else {
-            await createJob(apiBase, { ...job, notifyStart: false });
+            await createJob(apiBase, {
+              ...job, notifyStart: false,
+              ...(external ? { target: { kind: 'dedicated', agent: AGENT_ID } } : {}),
+            });
           }
           confirmed += 1;
         } catch (error) {

@@ -38,8 +38,8 @@ export function countdown(ms: number | null): string {
 export function whenLabel(iso: string | null, announcedZone: string | null): string {
   if (!iso) return 'No time announced';
   const ms = Date.parse(iso);
-  const mine = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(ms);
-  if (!announcedZone) return mine;
+  const mine = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(ms);
+  if (!announcedZone || announcedZone === Intl.DateTimeFormat().resolvedOptions().timeZone) return mine;
   const theirs = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: announcedZone, timeZoneName: 'short' }).format(ms);
   return `${mine} · ${theirs}`;
 }

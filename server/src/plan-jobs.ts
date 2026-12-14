@@ -21,10 +21,16 @@ function promptFor(drop: Drop, trigger: Trigger): string {
     case 'remind':
       return `Drops reminder for ${ref}. Call drops_get and drops_check with the id. Tell the person when it opens (local time) and list any readiness items that are not ready, briefly. ${BLOCKED} If the open time moved, say so and call drops_plan so the person can reschedule. ${RULES}`;
     case 'preflight':
-      return `Drops pre-flight for ${ref}. Call drops_get, then drops_check. ${BLOCKED} Remind the person to confirm remaining readiness items in the Drops checklist. ${RULES}`;
+      return `Drops pre-flight for ${ref}. Call drops_get, then drops_check. If unavailable, remind the person to verify sign-in and payment before ${drop.opensAt} at ${drop.url}. ${BLOCKED} Remind the person to confirm remaining readiness items in the Drops checklist. ${RULES}`;
     case 'open-session':
+      if (drop.kind === 'timed-queue' && !drop.queueSystem) {
+        return `Drops: ${ref} opens in ${drop.leadMinutes} minutes. Send the person this link now and ask them to open it once and confirm their selection: ${drop.url}. ${RULES}`;
+      }
       return `Drops: open the page for ${ref} now. Use browser_open with ${drop.url} (the person approves Station browser use; ask them to choose "Allow the Station browser for this session"). Then browser_snapshot and pass its URL and text to drops_read_page with the id. Tell the person the page is open in the Browser pane and to stay in that session. If browser tools are unavailable or use is declined, send the person the link and ask them to open it in the Browser pane now. ${RULES}`;
     case 'confirm-queue':
+      if (drop.kind === 'timed-queue' && !drop.queueSystem) {
+        return `Drops: ${ref} opens now. Call drops_check with the id once. Alert the person immediately with the current result and ${drop.url}. Only if summary.available is true and there is no error, offer the returned checkoutUrl. If tools are unavailable, send the product link and say stock is unverified. ${BLOCKED} ${RULES}`;
+      }
       return `Drops: ${ref} opens now. If browser tools are unavailable or need approval, remind the person to check their existing tab now and stop. Otherwise watch the open Browser pane tab: every 30-60 seconds take browser_snapshot and call drops_read_page with the id. When personsTurn is true, alert the person at once with the headline${drop.checkout ? ` and offer the cart link ${drop.checkout.url}` : ''}, then stop. Stop after 45 minutes or if the page says sold out, and say what happened. ${RULES}`;
     default:
       return `Drops: check ${ref} with drops_check and report only changes. ${BLOCKED} ${RULES}`;

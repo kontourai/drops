@@ -149,3 +149,12 @@ test('the store keeps drops in one file, rebuilds plans on change and keeps hist
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a named US zone overrides the viewer zone on a numeric drop announcement', () => {
+  const [time] = findDropTimes('Next drop Tues, 12/15/26 at 9am Central. Sorry, no pre-sale or waitlist.', {
+    now: NOW, defaultTimeZone: 'America/Denver',
+  });
+  assert.equal(time.timeZone, 'America/Chicago');
+  assert.equal(time.at, '2026-12-15T15:00:00.000Z');
+  assert.equal(findDropTimes('Next drop July 15, 2027 at 9am Central Time', { now: NOW })[0].at, '2027-07-15T14:00:00.000Z');
+});

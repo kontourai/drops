@@ -12,7 +12,7 @@ flowchart LR
     server["MCP server<br/>server/drops-mcp.mjs"]
     core["Core library<br/>packages/core"]
   end
-  pane -- "callTool('drops', …)" --> server
+  pane -- "callTool or MCP UI bridge" --> server
   pane -- "useSendToChat('drops:drops')" --> agent
   pane -- "createJob()" --> sched[(Station scheduler)]
   agent -- "agent-plugin-…_drops_*" --> server
@@ -82,11 +82,15 @@ The same 11 tools serve both callers:
 - **The agent** calls them as `agent-plugin-…_drops_add`. Reads are in
   `autoApprove`; anything that changes data (`drops_add`, `drops_update`,
   `drops_remove`) asks the person first.
-- **The pane** calls them with `callTool(agentId, toolName, args)` from
+- **The pane** on the Station engine calls them with `callTool(agentId, toolName, args)` from
   `@kontourai/station-sdk`. Two details:
   - `callTool` takes the **clean** agent id (`drops`). `useSendToChat`
     takes the **plugin-qualified** one (`drops:drops`).
   - Station hands the pane the tool's first text block, JSON-parsed.
+- With an external engine, the pane calls Station's MCP UI bridge using the
+  SDK's authenticated transport, the plugin's own server id and the original
+  tool name. It reads `structuredContent.result`. The pane chooses a transport
+  before calling the tool so a failed save never triggers a second write.
 
 **Expected failures are results, not errors.** Station replaces the text of
 any plugin tool result marked `isError` with a generic "MCP tool call failed"
@@ -170,8 +174,11 @@ install does.
   true` instead would limit it to a project's **Workspace views › + Add pane**.
 - **Choose the Station engine for Drops.** The SDK's `callTool` looks up a
   running Station agent. An external engine may appear in the catalog without
-  a Station tool runtime. Configure a model connection and choose Station at
-  install time. Never embed a person's connection id in a plugin.
+  a Station tool runtime. The pane can still read and edit saved drops
+  through the MCP UI bridge. External agents receive reminders in dedicated
+  conversations, but Station may withhold the environment-dependent plugin
+  server from the engine. Verify an actual tool call before relying on an
+  unattended check. Never embed a person's connection id in a plugin.
 
 ## 10. Testing against a real Station
 

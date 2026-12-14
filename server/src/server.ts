@@ -21,7 +21,7 @@ import {
 } from '@kontourai/drops';
 import { jobsFor } from './plan-jobs.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 const USER_AGENT = `StationDrops/${VERSION} (+https://github.com/kontourai/drops)`;
 
 export interface ServerDeps {

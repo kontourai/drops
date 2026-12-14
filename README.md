@@ -82,10 +82,13 @@ tooling         dev dependencies; the plugin's package.json has none, because St
 npm run package   # writes out/station-drops: only what Station installs
 ```
 
-1. Set up a **Station engine** model connection. Choose a model that supports
-   tool calls for chat and scheduled checks. The pane calls the Station engine's
-   tool API. Binding Drops to an external Claude Code or Codex engine can
-   leave the agent visible while its tool calls return 404.
+1. For agent-driven stock checks, set up a **Station engine** model connection
+   that supports tool calls. The pane also supports external engines through
+   Station's authenticated MCP UI bridge. With an external engine, timed
+   reminders run in dedicated agent chats. Station can withhold plugin tools
+   from those chats because they require environment variables. Verify that
+   the agent can run `drops_get` and `drops_check` before relying on automatic
+   checks. You can still use **Check now** in the pane.
 2. For a sidebar app, turn on the **Plugin apps** Feature Preview. In
    **Apps › Library › Install plugin**, paste the absolute path to
    `out/station-drops`. Use this same path for updates. If **Plugin Agent
@@ -118,11 +121,11 @@ minute late, plus model and delivery time. For a fast sale, open your tab
 early and use the countdown. Completed one-shot jobs stay disabled in
 Automations for history.
 
-A restock watch checks the selected variants every ten minutes. A different
+With tool access, a restock watch checks the selected variants every ten minutes. A different
 size becoming available won't trigger a stock alert. Browser-only stores need
 an approved browser session or a page observation from you. Keep the original
 waiting-room tab open. A scheduled reminder alone cannot confirm your position.
-**Remove drop and matching steps** deletes outstanding jobs that match the
+Choose **Remove drop** and confirm to delete outstanding jobs that match the
 current plan. Review edited or older jobs in **Automations**, including after
 changing a release time or removing a drop through the agent.
 

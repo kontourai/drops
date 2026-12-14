@@ -12,10 +12,16 @@ export async function deleteJob(apiBase: string, name: string) {
   jobs.splice(index, 1);
 }
 
-export const permissions = { scheduled: true };
+export const permissions = { scheduled: true, external: false };
 export async function getAgent() {
   const server = 'agent-plugin-ee4b22c88ecfb78ecd25849a';
-  return { plugin: 'drops', toolsConfig: {
+  return { plugin: 'drops', execution: permissions.external ? { agentConnectionId: 'codex' } : undefined, toolsConfig: { mcpServers: [server],
     unattendedAutoApprove: permissions.scheduled ? ['get', 'check', 'plan'].map((name) => `${server}_drops_${name}`) : [],
   } };
+}
+
+export const bridgeCalls: {url: string; body: unknown}[] = [];
+export async function authenticatedFetch(url: string, init: RequestInit) {
+  bridgeCalls.push({url, body: JSON.parse(String(init.body))});
+  return Response.json({success:true, data:{structuredContent:{result:[]}}});
 }

@@ -21895,15 +21895,19 @@ function mergeProducts(page, feed) {
 
 // packages/core/src/time.ts
 var ZONE_ABBREVIATIONS = {
+  EASTERN: "America/New_York",
   ET: "America/New_York",
   EST: "America/New_York",
   EDT: "America/New_York",
+  CENTRAL: "America/Chicago",
   CT: "America/Chicago",
   CST: "America/Chicago",
   CDT: "America/Chicago",
+  MOUNTAIN: "America/Denver",
   MT: "America/Denver",
   MST: "America/Denver",
   MDT: "America/Denver",
+  PACIFIC: "America/Los_Angeles",
   PT: "America/Los_Angeles",
   PST: "America/Los_Angeles",
   PDT: "America/Los_Angeles",
@@ -22218,9 +22222,9 @@ function planTriggers(opensAtMs, kind2, leadMinutes, now) {
       id: `t-${lead}m`,
       offsetMinutes: lead,
       purpose: "open-session",
-      summary: kind2 === "registered" ? "Open the presale page and have your code ready" : "Open the page in a Browser pane and join the waiting room"
+      summary: kind2 === "registered" ? "Open the presale page and have your code ready" : "Open the product page and check for a waiting room"
     },
-    { id: "t-0", offsetMinutes: 0, purpose: "confirm-queue", summary: "Confirm you are in line and start watching" }
+    { id: "t-0", offsetMinutes: 0, purpose: "confirm-queue", summary: "Check availability or queue status" }
   ];
   return steps.map((s) => ({ ...s, atMs: opensAtMs - s.offsetMinutes * 6e4 })).filter((t) => t.atMs > now).sort((a, b) => a.atMs - b.atMs);
 }
@@ -22239,7 +22243,7 @@ function readinessTemplate(kind2, platform2, queue) {
   if (kind2 !== "restock") {
     items2.push({
       id: "session",
-      label: "Waiting room joined early",
+      label: queue ? "Waiting room joined early" : "Product page open",
       state: "later",
       detail: queue && queue !== "unknown" ? "Arrivals before the open are put in random order." : "Opened at the T-minus step."
     });
@@ -23714,10 +23718,16 @@ function promptFor(drop, trigger) {
     case "remind":
       return `Drops reminder for ${ref}. Call drops_get and drops_check with the id. Tell the person when it opens (local time) and list any readiness items that are not ready, briefly. ${BLOCKED} If the open time moved, say so and call drops_plan so the person can reschedule. ${RULES2}`;
     case "preflight":
-      return `Drops pre-flight for ${ref}. Call drops_get, then drops_check. ${BLOCKED} Remind the person to confirm remaining readiness items in the Drops checklist. ${RULES2}`;
+      return `Drops pre-flight for ${ref}. Call drops_get, then drops_check. If unavailable, remind the person to verify sign-in and payment before ${drop.opensAt} at ${drop.url}. ${BLOCKED} Remind the person to confirm remaining readiness items in the Drops checklist. ${RULES2}`;
     case "open-session":
+      if (drop.kind === "timed-queue" && !drop.queueSystem) {
+        return `Drops: ${ref} opens in ${drop.leadMinutes} minutes. Send the person this link now and ask them to open it once and confirm their selection: ${drop.url}. ${RULES2}`;
+      }
       return `Drops: open the page for ${ref} now. Use browser_open with ${drop.url} (the person approves Station browser use; ask them to choose "Allow the Station browser for this session"). Then browser_snapshot and pass its URL and text to drops_read_page with the id. Tell the person the page is open in the Browser pane and to stay in that session. If browser tools are unavailable or use is declined, send the person the link and ask them to open it in the Browser pane now. ${RULES2}`;
     case "confirm-queue":
+      if (drop.kind === "timed-queue" && !drop.queueSystem) {
+        return `Drops: ${ref} opens now. Call drops_check with the id once. Alert the person immediately with the current result and ${drop.url}. Only if summary.available is true and there is no error, offer the returned checkoutUrl. If tools are unavailable, send the product link and say stock is unverified. ${BLOCKED} ${RULES2}`;
+      }
       return `Drops: ${ref} opens now. If browser tools are unavailable or need approval, remind the person to check their existing tab now and stop. Otherwise watch the open Browser pane tab: every 30-60 seconds take browser_snapshot and call drops_read_page with the id. When personsTurn is true, alert the person at once with the headline${drop.checkout ? ` and offer the cart link ${drop.checkout.url}` : ""}, then stop. Stop after 45 minutes or if the page says sold out, and say what happened. ${RULES2}`;
     default:
       return `Drops: check ${ref} with drops_check and report only changes. ${BLOCKED} ${RULES2}`;
@@ -23750,7 +23760,7 @@ function jobsFor(drop, agent, now) {
 }
 
 // server/src/server.ts
-var VERSION = "0.1.0";
+var VERSION = "0.2.0";
 var USER_AGENT = `StationDrops/${VERSION} (+https://github.com/kontourai/drops)`;
 var kind = _enum(["timed-queue", "registered", "restock"]);
 var platform = _enum(["shopify", "woocommerce", "bigcommerce", "salesforce-commerce", "magento", "squarespace", "unknown"]);

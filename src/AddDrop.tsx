@@ -53,7 +53,7 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
     setQuantity(1);
     setCustomTime('');
     setVariant(report.selectedVariantId ?? report.product.variants[0]?.id ?? null);
-    setTime(report.times[0]?.at ?? (k === 'restock' ? '' : 'custom'));
+    setTime(report.times[0]?.at ?? 'custom');
     setStep({ at: 'pick', report });
   }
 
@@ -94,14 +94,18 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
       const opensAt = kind === 'restock' ? undefined : time === 'custom' ? customTime || undefined : time || undefined;
       if (kind !== 'restock' && !opensAt) throw new Error('Pick or enter when it opens.');
       if (sizeLink && !variant) throw new Error('Paste a link for this product with a variant id, or clear the size link.');
+      const productUrl = new URL(report.finalUrl);
+      if (variant && (report.platform.value === 'shopify' || (sizeLink && /\/products\//.test(productUrl.pathname)))) {
+        productUrl.searchParams.set('variant', variant);
+      }
       const { drop } = await api.add({
-        url: report.finalUrl,
+        url: productUrl.href,
         kind,
         name: report.product.name || new URL(report.finalUrl).hostname,
         ...(opensAt ? { opensAt } : {}),
         // A typed time is wall time in the chosen zone, or the viewer's own.
-        ...(time === 'custom' ? { timeZone: zone || Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
-        ...(time !== 'custom' && report.times.find((t) => t.at === time)?.timeZone ? { timeZone: report.times.find((t) => t.at === time)!.timeZone! } : {}),
+        ...(opensAt && time === 'custom' ? { timeZone: zone || Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
+        ...(opensAt && time !== 'custom' && report.times.find((t) => t.at === time)?.timeZone ? { timeZone: report.times.find((t) => t.at === time)!.timeZone! } : {}),
         leadMinutes: lead,
         items: variant ? [{ variantId: variant, quantity }] : [],
         // A `?variant=` link on a /products/ page is Shopify's convention.

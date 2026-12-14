@@ -85,7 +85,7 @@ test('guided add: paste a URL, pick size and time, save; the plan is scheduled a
   await screen.findByText(/is set\./);
   expect(screen.getByText('4 of 4 steps scheduled.')).toBeTruthy();
   expect(calls.find((c) => c.op === 'add')?.args).toMatchObject({
-    url: report.finalUrl,
+    url: report.finalUrl + '?variant=4402',
     kind: 'timed-queue',
     opensAt: '2026-12-12T15:00:00.000Z',
     timeZone: 'America/New_York',
@@ -148,7 +148,7 @@ test('readiness chips cycle with one click and the agent box hands off to chat',
   const { drop } = await api.add({ url: report.url, kind: 'timed-queue', opensAt: '2026-12-08T17:20:00Z', platform: 'shopify', items: [{ variantId: '4401', quantity: 1 }] });
   render(<DropsWorkspace api={api} now={() => NOW} />);
   const card = await screen.findByRole('button', { name: 'Card verified with your bank: To do. Change' });
-  expect(screen.getAllByText('00:20:00')).toHaveLength(2);
+  expect(screen.getByText('00:20:00')).toBeTruthy();
   expect(within(screen.getByRole('list', { name: 'Progress' })).getByText('Waiting room').closest('li')).toHaveProperty('ariaCurrent', 'step');
   fireEvent.click(card);
   await screen.findByRole('button', { name: 'Card verified with your bank: Ready. Change' });
@@ -316,4 +316,48 @@ test('a failed recheck stops presenting the previous restock as available', asyn
   expect(screen.queryByText('In stock')).toBeNull();
   expect(screen.getByText('Store refused this read.')).toBeTruthy();
   expect(current()).toBe('Watch');
+});
+
+test('external agents use the Station MCP bridge and schedule in dedicated chats', async () => {
+  const { stationApi, TOOL_PREFIX } = await import('../src/api');
+  const { bridgeCalls } = await import('./stubs/station-sdk-client');
+  const api = stationApi('http://station.test');
+  const plan = { name: 'drops-test', displayName: 'Test', agent: 'drops', prompt: 'Read', schedule: {kind: 'every', everyMs: 600000} };
+  host.toolCalls.length = 0;
+  createdJobs.length = 0;
+  permissions.external = true;
+  try {
+    await expect(api.list()).resolves.toEqual([]);
+    expect(bridgeCalls.at(-1)).toEqual({
+      url: 'http://station.test/integrations/' + TOOL_PREFIX.slice(0, -1) + '/ui/call',
+      body: {tool: 'drops_list', arguments: {}},
+    });
+    expect(host.toolCalls).toHaveLength(0);
+    await api.schedule([plan]);
+    expect(createdJobs[0].body.target).toEqual({kind: 'dedicated', agent: 'drops'});
+    await api.schedule([plan]);
+    expect(createdJobs).toHaveLength(1);
+    createdJobs[0].body.target = {kind: 'conversation', conversationId: 'changed'};
+    await expect(api.schedule([plan])).rejects.toThrow('Review');
+  } finally {
+    permissions.external = false;
+    createdJobs.length = 0;
+  }
+});
+
+test('a planned release distinguishes missing jobs and requires confirmation to remove', async () => {
+  const { api, drops } = fakeApi();
+  await api.add({ name: 'Tracker', url: report.url, kind: 'timed-queue', opensAt: report.times[0].at });
+  api.scheduled = async () => ({ total: 4, confirmed: 2, external: false });
+  render(<DropsWorkspace api={api} now={() => NOW} />);
+  await screen.findByText('2 of 4 scheduled');
+  const remove = screen.getByRole('button', { name: 'Remove drop' });
+  fireEvent.click(remove);
+  expect(drops.size).toBe(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('group', {name: 'Confirm removal'})).toBeNull();
+  fireEvent.click(remove);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove drop and matching steps' }));
+  await screen.findByText('Nothing to watch yet.');
+  expect(drops.size).toBe(0);
 });
