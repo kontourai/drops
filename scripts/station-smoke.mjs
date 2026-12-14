@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { root, stagePlugin } from './stage.mjs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const base = process.env.STATION_URL;
 const token = process.env.STATION_TOKEN;
@@ -14,24 +15,56 @@ if (!base || !token) {
   console.error('Set STATION_URL and STATION_TOKEN for an isolated Station.');
   process.exit(2);
 }
+const url = new URL(base);
+if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) || !url.port || ['3000', '3141'].includes(url.port)) {
+  throw new Error('Use an isolated loopback Station on a non-default HTTP port.');
+}
+const runCheck = process.argv.includes('--run-check');
 const TOOL = 'agent-plugin-ee4b22c88ecfb78ecd25849a_';
 const AGENT = 'drops';
 
 // Plugin routes live under /api; agent tool and scheduler routes at the root.
 async function api(method, path, body) {
   const res = await fetch(`${base}${path.startsWith('/plugins') ? '/api' : ''}${path}`, {
-    method,
+    method, redirect: 'error',
     headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const text = await res.text();
   let json;
   try { json = JSON.parse(text); } catch { json = text; }
-  if (!res.ok || json?.success === false) throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 400)}`);
+  if (!res.ok || json?.success === false) {
+    throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 400)}`, {
+      cause: { status: res.status, error: json?.error },
+    });
+  }
   return json;
 }
 const step = (name) => console.log(`✓ ${name}`);
 const tool = async (name, args) => (await api('POST', `/agents/${encodeURIComponent(AGENT)}/tools/${TOOL}${name}`, args)).response;
+
+// Station can finish reloading the model after health goes green. Only
+// retry the first read-only inspection with its supplied page observation.
+async function inspectAfterInstall(args) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await tool('drops_inspect', args);
+    } catch (error) {
+      if (attempt >= 4 || error.cause?.status !== 409 ||
+          error.cause.error !== 'Agent or model configuration changed during the request. Retry the request.') throw error;
+      console.warn('Station is reloading the agent, retrying inspection');
+      await delay(250 * 2 ** attempt);
+    }
+  }
+}
+
+if (runCheck) {
+  const models = (await api('GET', '/api/connections')).data.filter((c) => c.enabled && c.capabilities?.includes('llm'));
+  assert.equal(models.length, 1, 'Use a dedicated Station with only the smoke model enabled');
+  assert.equal(models[0].type, 'ollama');
+  assert.equal(models[0].config.defaultModel, 'drops-smoke');
+  assert.equal(new URL(models[0].config.baseUrl).hostname, '127.0.0.1');
+}
 
 // Station binds updates to the original source directory.
 const stage = stagePlugin(join(root, 'out/station-drops'));
@@ -86,7 +119,7 @@ try {
   assert.equal(healthy, true, JSON.stringify(checks));
   step(`agent ${agent.slug} loaded with servers ${JSON.stringify(agent.toolsConfig?.mcpServers)}`);
 
-  const observed = await tool('drops_inspect', {
+  const observed = await inspectAfterInstall({
     url: 'https://shop.example.com/products/runner-9-dune?variant=4402',
     page: { title: 'Runner 9', text: 'Coming soon' },
   });
@@ -137,6 +170,17 @@ try {
     assert.deepEqual(found.schedule, job.schedule);
   }
   step('one-shot jobs and repeating watch persisted with the right agent, prompt and schedule');
+
+  if (runCheck) {
+    assert.equal((await tool('drops_get', { id: restock.id })).lastCheck, null);
+    const run = await api('POST', `/scheduler/jobs/${encodeURIComponent(watch[0].name)}/run`, {});
+    assert.equal(run.data.receipt.outcome, 'completed');
+    const checked = await tool('drops_get', { id: restock.id });
+    assert.equal(checked.lastCheck?.available, true, 'The model must invoke drops_check on the smoke variant');
+    assert.equal(checked.status, 'live');
+    assert.ok(checked.timeline.some((event) => event.kind === 'check:available'));
+    step('scheduler executed the tool and persisted the selected restock');
+  }
 
   const reading = await tool('drops_read_page', { id: drop.id, url: 'https://x.queue-it.net/?c=x', text: 'You are now in line. Number in line: 12.' });
   assert.equal(reading.state, 'waiting-room');

@@ -251,10 +251,15 @@ test('scheduling reconciles a partial save and removal leaves edited and unrelat
   createdJobs.shift();
   await expect(api.schedule(plans)).resolves.toBe(2);
   expect(createdJobs.map((j) => j.body.name)).toEqual(['first', 'second']);
-  createdJobs[0].body.prompt = 'edited';
+  createdJobs[0].body.enabled = false;
+  await expect(api.schedule(plans)).rejects.toThrow('0 of 2 steps confirmed');
+  createdJobs[1].body.prompt = 'edited';
   createdJobs.push({ apiBase, body: { ...plans[1], name: 'unrelated' } });
   await api.remove('test');
-  expect(createdJobs.map((j) => j.body.name)).toEqual(['first', 'unrelated']);
+  expect(createdJobs.map((j) => j.body.name)).toEqual(['first', 'second', 'unrelated']);
+  createdJobs[0].body.enabled = true;
+  await api.remove('test');
+  expect(createdJobs.map((j) => j.body.name)).toEqual(['second', 'unrelated']);
 });
 
 test('absent operator approvals leave the saved drop available for scheduling later', async () => {
@@ -278,4 +283,18 @@ test('absent operator approvals leave the saved drop available for scheduling la
   } finally {
     permissions.scheduled = true;
   }
+});
+
+test('an agent reload retries local reads once and never replays a save', async () => {
+  const { stationApi } = await import('../src/api');
+  const api = stationApi('http://station.test');
+  host.toolCalls.length = 0;
+  host.callTool = async (_agent, tool) => {
+    if (tool.endsWith('drops_list') && host.toolCalls.length === 2) return [];
+    throw new Error('Tool call failed: Conflict');
+  };
+  await expect(api.list()).resolves.toEqual([]);
+  await expect(api.get('test')).rejects.toThrow('Conflict');
+  await expect(api.add({ url: report.url, kind: 'restock' })).rejects.toThrow('Conflict');
+  expect(host.toolCalls.map((call) => call.tool.split('_').at(-1))).toEqual(['list', 'list', 'get', 'get', 'add']);
 });

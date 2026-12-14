@@ -59,6 +59,18 @@ export interface DropsApi {
   schedule(jobs: PlannedJob[]): Promise<number>;
 }
 
+// A Station model reload can interrupt the first pane read. The SDK
+// exposes only the HTTP status text. Retry local reads once, never writes.
+async function readStore<T>(name: 'drops_list' | 'drops_get', args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await tool<T>(name, args);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'Tool call failed: Conflict') throw error;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return tool<T>(name, args);
+  }
+}
+
 async function tool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
   let result: unknown;
   try {
@@ -82,6 +94,7 @@ type StationJob = Awaited<ReturnType<typeof listJobs>>[number];
 function matches(job: StationJob, plan: PlannedJob) {
   return job.name === plan.name && job.agent === plan.agent && job.prompt === plan.prompt &&
     job.displayName === plan.displayName && !job.target && !job.projectId &&
+    job.enabled !== false && !job.ownerNeeded && !job.monitor && !job.eventTrigger &&
     (!job.provider || job.provider === 'built-in') &&
     job.schedule?.kind === plan.schedule.kind &&
     (plan.schedule.kind === 'at'
@@ -92,8 +105,8 @@ function matches(job: StationJob, plan: PlannedJob) {
 export function stationApi(apiBase: string): DropsApi {
   const plan = (id: string) => tool<{ jobs: PlannedJob[] }>('drops_plan', { id });
   return {
-    list: () => tool('drops_list'),
-    get: (id) => tool('drops_get', { id }),
+    list: () => readStore('drops_list'),
+    get: (id) => readStore('drops_get', { id }),
     inspect: (url, timeZone, manual) => tool('drops_inspect', { url, timeZone, ...(manual ? { page: {} } : {}) }),
     add: (input) => tool('drops_add', { ...input }),
     async remove(id) {
@@ -120,7 +133,7 @@ export function stationApi(apiBase: string): DropsApi {
         try {
           const found = existing.find((j) => j.name === job.name);
           if (found) {
-            if (!matches(found, job) || found.enabled === false) {
+            if (!matches(found, job)) {
               throw new Error(`Review “${job.displayName}” in Automations before scheduling again.`);
             }
           } else {

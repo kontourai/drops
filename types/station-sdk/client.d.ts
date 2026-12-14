@@ -6,6 +6,9 @@ export function listJobs(apiBase: string): Promise<Array<{
   prompt: string;
   schedule?: Record<string, unknown>;
   enabled?: boolean;
+  ownerNeeded?: string;
+  monitor?: unknown;
+  eventTrigger?: unknown;
   target?: unknown;
   projectId?: string;
   provider?: string;

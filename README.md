@@ -148,6 +148,24 @@ transition, four timed jobs, a repeating job and loopback refusal. It removes
 the test jobs and drops. It leaves the plugin and app installed. It does not
 grant unattended access, run the jobs or contact a retailer.
 
+#### Exercise a scheduled tool call
+
+Use a dedicated test Station. Start `node scripts/smoke-model.mjs` in another
+terminal. Configure its loopback address on port 44619 as the test Station's
+only Ollama connection and select `drops-smoke` as the default model. Install
+with the smoke test above, then run the following with the same environment.
+
+```sh
+node scripts/scheduled-checks.mjs --enable
+node scripts/station-smoke.mjs --run-check
+node scripts/scheduled-checks.mjs --disable
+```
+
+The second command manually triggers the repeating job through Station. The
+fixture responds with a tool call carrying a synthetic stock observation. The
+test requires both a completed run and a saved stock transition. It does not
+test a real model's judgement, browser access or notification delivery.
+
 ## License
 
 Apache-2.0
