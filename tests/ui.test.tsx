@@ -104,6 +104,24 @@ test('guided add: paste a URL, pick size and time, save; the plan is scheduled a
   expect(within(screen.getByRole('list', { name: 'Progress' })).getByText('Watch').closest('li')).toHaveProperty('ariaCurrent', 'step');
 });
 
+test('save and rehearse waits for the chosen reminders and makes one test attempt', async () => {
+  const { api, calls, drops } = fakeApi();
+  api.rehearse = async id => { calls.push({ op: 'rehearse', args: id }); };
+  render(<DropsWorkspace api={api} now={() => NOW} />);
+  await screen.findByText('Nothing to watch yet.');
+  fireEvent.click(screen.getByRole('button', { name: 'Add drop' }));
+  fireEvent.change(screen.getByLabelText('Product or release page'), { target: { value: report.url } });
+  fireEvent.click(screen.getByRole('button', { name: 'Look up' }));
+  const optIn = await screen.findByRole('checkbox', { name: /Run a rehearsal after saving/ });
+  expect((optIn as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(optIn);
+  fireEvent.click(screen.getByRole('checkbox', { name: /1 day before/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save and schedule' }));
+  await screen.findByText('3 of 3 steps scheduled.');
+  expect(calls.map(c => c.op)).toEqual(['inspect', 'add', 'schedule', 'rehearse']);
+  expect(calls.at(-1)?.args).toEqual([...drops.keys()][0]);
+});
+
 test('a store that refuses servers: choose the agent, or fill it in with a link that names the size', async () => {
   const { api, calls } = fakeApi();
   const refused = await inspectUrl('https://shop.example.com/products/runner-9-dune', {
@@ -164,7 +182,8 @@ test('the Station API layer calls owner-qualified tool names and creates schedul
   const { stationApi, TOOL_PREFIX } = await import('../src/api');
   host.toolCalls.length = 0;
   createdJobs.length = 0;
-  host.callTool = async (_agent, tool) => (tool.endsWith('drops_plan') ? { jobs: [{ name: 'j1' }, { name: 'j2' }] } : { refused: true, message: 'Could not read the page: timeout' });
+  const steps = ['j1', 'j2'].map(name => ({name, displayName: name, agent: 'drops', prompt: 'Check', schedule: { kind: 'every', everyMs: 600000 }}));
+  host.callTool = async (_agent, tool) => (tool.endsWith('drops_plan') ? { jobs: steps } : { refused: true, message: 'Could not read the page: timeout' });
   const api = stationApi('http://station.test/api');
   await expect(api.inspect('https://x.example')).rejects.toThrow('Could not read the page: timeout');
   const { jobs } = await api.plan('d1');
@@ -173,10 +192,9 @@ test('the Station API layer calls owner-qualified tool names and creates schedul
     ['drops', `${TOOL_PREFIX}drops_inspect`],
     ['drops', `${TOOL_PREFIX}drops_plan`],
   ]);
-  expect(createdJobs).toEqual([
-    { apiBase: 'http://station.test/api', body: { name: 'j1', notifyStart: false } },
-    { apiBase: 'http://station.test/api', body: { name: 'j2', notifyStart: false } },
-  ]);
+  expect(createdJobs).toEqual(steps.map(step => ({
+    apiBase: 'http://station.test/api', body: { ...step, requestKey: step.name, notifyStart: false },
+  })));
   await act(async () => {});
 });
 
@@ -189,7 +207,7 @@ test('a failed load is distinct from an empty watch list and refresh recovers th
   expect(screen.queryByText('Nothing to watch yet.')).toBeNull();
   api.list = list;
   await api.add({ url: report.url, name: 'From chat', kind: 'restock' });
-  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh saved drops' }));
   await screen.findByRole('heading', { name: 'From chat' });
   expect(screen.queryByRole('alert')).toBeNull();
   api.check = async () => ({ blocked: true, message: 'Store requires a browser.' });
@@ -311,7 +329,7 @@ test('a failed recheck stops presenting the previous restock as available', asyn
   const current = () => screen.getByRole('list', { name: 'Progress' }).querySelector('[aria-current="step"]')?.textContent;
   expect(current()).toBe('Your turn');
   drops.set(drop.id, { ...drop, status: 'live', lastCheck: { ...check, error: 'Store refused this read.' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh saved drops' }));
   await screen.findByText('Check failed');
   expect(screen.queryByText('In stock')).toBeNull();
   expect(screen.getByText('Store refused this read.')).toBeTruthy();
@@ -360,4 +378,180 @@ test('a planned release distinguishes missing jobs and requires confirmation to 
   fireEvent.click(screen.getByRole('button', { name: 'Remove drop and matching steps' }));
   await screen.findByText('Nothing to watch yet.');
   expect(drops.size).toBe(0);
+});
+
+test('plan controls persist a three-step choice, confirm the alert, and cancel a rehearsal without a turn', async () => {
+  const { api, drops } = fakeApi();
+  const {drop} = await api.add({ name:'Traveler',url:report.url,kind:'timed-queue',opensAt:report.times[0].at });
+  let tests=0;
+  let saves=0;
+  api.edit = async (d, preferences) => {
+    saves++;
+    drops.set(d.id, {...d,...preferences});
+  };
+  api.rehearse = async id => {
+    tests++;
+    drops.set(id,{ ...drops.get(id)!, rehearsal:{ token:'probe_test',started:NOW,result:{at:new Date(NOW).toISOString(),available:false,opensAt:drop.opensAt,issues:[]} } });
+  };
+  api.acknowledge = async (id,token) => {
+    expect(token).toBe('probe_test');
+    const current=drops.get(id)!;
+    const next={...current,rehearsal:{...current.rehearsal!,acknowledgedAt:new Date(NOW).toISOString()}};
+    drops.set(id,next);
+    return next;
+  };
+  api.scheduled = async (_,d) => ({external:true,total:3,confirmed:3,healthy:true,permissions:true,alertSent:!!d?.rehearsal,probe:d?.rehearsal?'verified':undefined});
+  render(<DropsWorkspace api={api} now={()=>NOW}/>);
+  const click=(name:string)=>fireEvent.click(screen.getByRole('button',{name}));
+  await screen.findByText('Watch checks');
+  click('Edit plan');
+  click('Cancel');
+  expect(saves).toBe(0);
+  click('Edit plan');
+  fireEvent.click(screen.getByRole('checkbox',{name:/1 day before/}));
+  fireEvent.change(screen.getByRole('combobox',{name:/Preferred checkout/}),{target:{value:'Apple Pay'}});
+  click('Save plan');
+  await screen.findByText(/Preferred checkout · Apple Pay/);
+  expect(drops.get(drop.id)?.reminders).toEqual(['preflight','open-session','confirm-queue']);
+  click('Run rehearsal');
+  click('Cancel');
+  expect(tests).toBe(0);
+  click('Run rehearsal');
+  click('Start test');
+  await screen.findByText('Rehearsal passed');
+  expect(tests).toBe(1);
+  click('I received the test alert');
+  await screen.findByText('You confirmed receipt');
+  click('Review with agent');
+  expect(host.chats.at(-1)?.message).toContain(drop.id);
+});
+
+test('a dated legacy schedule is recognized across labels and rejects duplicate or edited jobs',async()=>{
+  const {stationApi}=await import('../src/api');
+  const apiBase='http://example.invalid';
+  const api=stationApi(apiBase);
+  const first={name:'drops-traveler-112233-mm1234-t-30m',agent:'drops',displayName:'New name',prompt:'read',
+    schedule:{kind:'at',timeMs:1799159400000,deleteAfterRun:true}};
+  const dated={...first,name:'drops-traveler-112233-jan5-t-30m',displayName:'Jan 5'};
+  createdJobs.length=0;
+  createdJobs.push({apiBase,body:dated});
+  host.callTool=async()=>({jobs:[first]});
+  expect(await api.schedule([first])).toBe(1);
+  expect(createdJobs).toHaveLength(1);
+  expect((await api.scheduled!('d')).confirmed).toBe(1);
+  createdJobs.push({apiBase,body:first});
+  expect((await api.scheduled!('d')).conflicts).toEqual(['New name']);
+  await expect(api.schedule([first])).rejects.toThrow('Review');
+  createdJobs.pop();
+  dated.prompt='changed';
+  await expect(api.schedule([first])).rejects.toThrow('Review');
+  createdJobs.length=0;
+});
+
+test('a completed agent turn requires a matching automatic job receipt and probe evidence',async()=>{
+  const {stationApi}=await import('../src/api');
+  const {receipts,scheduler}=await import('./stubs/station-sdk-client');
+  const apiBase='http://example.invalid';
+  const api=stationApi(apiBase);
+  const drop=materializeDrop({name:'Runner',url:report.url,kind:'restock'},NOW);
+  const attempt = crypto.randomUUID().replaceAll('-', '');
+  const token = `probe_${attempt}`;
+  const job={name:`rehearsal-${attempt}`,displayName:'Test',agent:'drops',prompt:'probe '+token,schedule:{kind:'at',timeMs:NOW+5000,deleteAfterRun:true}};
+  host.callTool=async(_,tool)=>tool.endsWith('drops_rehearse')?{job,token}:{jobs:[]};
+  createdJobs.length=0;
+  scheduler.healthy=false;
+  try { await expect(api.rehearse!(drop.id)).rejects.toThrow('scheduler'); }
+  finally {scheduler.healthy=true}
+  expect(createdJobs).toHaveLength(0);
+  await api.rehearse!(drop.id);
+  await api.rehearse!(drop.id);
+  expect(createdJobs).toHaveLength(1);
+  Object.assign(createdJobs[0].body,{lastSuccessAt:new Date(NOW+8000).toISOString(),unattendedPrincipal:{jobId:'job'}});
+  const rehearsal={started:NOW,token};
+  const inspect=async()=> (await api.scheduled!(drop.id,{...drop,rehearsal})).probe;
+  expect(await inspect()).toBe('unverified');
+  Object.assign(rehearsal,{result:{at:new Date(NOW+7000).toISOString(),issues:[],available:true,opensAt:null}});
+  receipts.push({manual:true,jobId:'job',success:true,startedAt:new Date(NOW+5000).toISOString(),completedAt:new Date(NOW+8000).toISOString()});
+  expect(await inspect()).toBe('unverified');
+  receipts[0].manual=false;
+  expect(await inspect()).toBe('verified');
+  receipts[0].jobId='different';
+  expect(await inspect()).toBe('unverified');
+  receipts.length=0;
+  createdJobs.length=0;
+});
+
+test('named alerts are verified independently of agent jobs, repaired once and cancelled on removal', async()=>{
+  const {stationApi}=await import('../src/api');
+  const {alerts}=await import('./stubs/station-sdk-client');
+  const apiBase='http://example.invalid';
+  const api=stationApi(apiBase);
+  const drop=materializeDrop({url:report.url,kind:'timed-queue',opensAt:new Date(Date.now()+86400000).toISOString(),alerts:true,reminders:['preflight']}, Date.now());
+  const job={name:'drops-abc-123-t-30m',agent:'drops',prompt:'Read',displayName:'Preflight',schedule:{kind:'at',timeMs:drop.triggers[0].atMs,deleteAfterRun:true}};
+  host.callTool=async(_,tool)=>tool.endsWith('drops_plan')?{jobs:[job]}:{removed:true};
+  createdJobs.length=0;
+  alerts.length=0;
+  createdJobs.push({apiBase,body:{...job,unattendedPrincipal:{jobId:'abc'}}});
+  expect((await api.scheduled!(drop.id,drop)).missingAlerts).toBe(1);
+  await api.schedule([job],drop);
+  createdJobs[0].body.unattendedPrincipal={jobId:'replacement'};
+  await api.schedule([job],drop);
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0].scheduledAt).toBe(new Date(job.schedule.timeMs).toISOString());
+  expect((await api.scheduled!(drop.id,drop)).missingAlerts).toBe(0);
+  const disabled = materializeDrop({ ...drop, alerts: false }, Date.now(), drop);
+  await api.schedule([job], disabled);
+  expect(alerts[0].status).toBe('dismissed');
+  const enabled = materializeDrop({ ...disabled, alerts: true }, Date.now(), disabled);
+  await api.schedule([job], enabled);
+  await api.schedule([job], enabled);
+  expect(alerts.filter(row => row.status === 'pending')).toHaveLength(1);
+  const offAgain = materializeDrop({ ...enabled, alerts: false }, Date.now(), enabled);
+  await api.schedule([job], offAgain);
+  const onAgain = materializeDrop({ ...offAgain, alerts: true }, Date.now(), offAgain);
+  await api.schedule([job], onAgain);
+  expect(alerts.filter(row => row.status === 'pending')).toHaveLength(1);
+  await api.remove(drop.id);
+  expect(alerts.every(row => row.status === 'dismissed')).toBe(true);
+  expect(createdJobs).toHaveLength(0);
+  alerts.length=0;
+});
+
+test('a changed opening needs a deliberate selection, then saves the exact observed UTC time',async()=>{
+  const {api,drops}=fakeApi();
+  const {drop}=await api.add({name:'Move',url:report.url,kind:'timed-queue',opensAt:report.times[0].at});
+  const later='2027-01-05T15:00:00.000Z';
+  drops.set(drop.id,{...drop,lastCheck:{at:new Date(NOW).toISOString(),opensAt:later,available:false,availableVariants:0,fingerprint:'x',error:null}});
+  const edits:unknown[]=[];
+  api.edit=async (_,p)=>{edits.push(p)};
+  api.rehearse=async()=>{};
+  api.acknowledge=async()=>drop;
+  render(<DropsWorkspace api={api} now={()=>NOW}/>);
+  await screen.findByText(/The store now lists/);
+  fireEvent.click(screen.getByRole('button',{name:'Edit plan'}));
+  const move=screen.getByRole('checkbox',{name:/Move selected reminders/}) as HTMLInputElement;
+  expect(move.checked).toBe(false);
+  fireEvent.click(move);
+  fireEvent.click(screen.getByRole('button',{name:'Save plan'}));
+  await waitFor(()=>expect(edits).toEqual([expect.objectContaining({opensAt:later})]));
+});
+
+test('maintenance repairs an approved missing step once and leaves conflicts for review',async()=>{
+  const {api,calls,drops}=fakeApi();
+  const {drop}=await api.add({name:'Repair',url:report.url,kind:'timed-queue',opensAt:report.times[0].at,maintain:true,reminders:['preflight']});
+  api.rehearse=async()=>{throw new Error('Unexpected rehearsal')};
+  api.acknowledge=api.edit=async()=>{throw new Error('Unexpected edit')};
+  let conflicts=['Paused'];
+  api.scheduled=async()=>({healthy:true,permissions:true,confirmed:0,external:false,total:drop.triggers.length,conflicts});
+  render(<DropsWorkspace api={api} now={()=>NOW}/>);
+  await screen.findByText(/Review paused/);
+  const saves=()=>calls.filter(c=>c.op==='schedule');
+  expect(saves()).toHaveLength(0);
+  conflicts=[];
+  fireEvent.click(screen.getByRole('button',{name:'Refresh saved drops'}));
+  await waitFor(()=>expect(saves()).toHaveLength(1));
+  expect((saves()[0].args as PlannedJob[]).map(j=>j.name)).toEqual(drops.get(drop.id)?.triggers.map(t=>'drops-'+drop.id+'-'+t.id));
+  fireEvent.click(screen.getByRole('button',{name:'Refresh saved drops'}));
+  await act(async()=>{});
+  expect(saves()).toHaveLength(1);
 });

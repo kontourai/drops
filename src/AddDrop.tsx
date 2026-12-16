@@ -1,7 +1,8 @@
 import { type FormEvent, useState } from 'react';
 import type { BlockedRead, InspectReport } from '../packages/core/src/inspect.js';
-import type { DropKind } from '../packages/core/src/types.js';
-import type { DropsApi } from './api.js';
+import type { Drop, DropKind } from '../packages/core/src/types.js';
+import { PlanFields, reminders } from './WatchPlan.js';
+import type { DropsApi, Preferences } from './api.js';
 import { KIND_LABEL, money, whenLabel } from './view.js';
 
 const ZONES = [
@@ -42,6 +43,8 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
   const [time, setTime] = useState<string>('');
   const [customTime, setCustomTime] = useState('');
   const [kind, setKind] = useState<DropKind>('timed-queue');
+  const [testAfterSave, setTestAfterSave] = useState(false);
+  const [preferences, setPreferences] = useState<Preferences>({ reminders, alerts: true });
   const [lead, setLead] = useState(10);
   const [sizeLink, setSizeLink] = useState('');
 
@@ -72,17 +75,25 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
     }
   }
 
-  async function schedule(id: string, name: string) {
+  async function schedule(id: string, name: string, saved?: Drop) {
     setBusy(true);
     setError(null);
     try {
       const { jobs } = await api.plan(id);
-      const scheduled = jobs.length ? await api.schedule(jobs) : 0;
+      const scheduled = jobs.length ? await api.schedule(jobs, saved ?? await api.get(id)) : 0;
       setStep({ at: 'done', name, scheduled, total: jobs.length });
+      if (testAfterSave && api.rehearse) {
+        try {
+          await api.rehearse(id);
+        } catch (e) {
+          setError(`Schedule saved. Check rehearsal status in Watch checks. ${(e as Error).message}`);
+        }
+      }
     } catch (e) {
       setStep({ at: 'saved', id, name });
       setError(`Scheduling failed. ${(e as Error).message}`);
     } finally {
+      onSaved(id);
       setBusy(false);
     }
   }
@@ -99,6 +110,8 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
         productUrl.searchParams.set('variant', variant);
       }
       const { drop } = await api.add({
+        ...preferences,
+        reminders: kind === 'restock' ? undefined : preferences.reminders,
         url: productUrl.href,
         kind,
         name: report.product.name || new URL(report.finalUrl).hostname,
@@ -112,8 +125,7 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
         platform: report.platform.value === 'unknown' && sizeLink && variant && /\/products\//.test(report.finalUrl) ? 'shopify' : report.platform.value,
         ...(report.queueSystem ? { queueSystem: report.queueSystem.value } : {}),
       });
-      onSaved(drop.id);
-      await schedule(drop.id, drop.name);
+      await schedule(drop.id, drop.name, drop);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -248,10 +260,15 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
             </fieldset>
           )}
 
+          <PlanFields value={preferences} change={setPreferences} timed={kind !== 'restock'} lead={lead}/>
+          {api.rehearse && <label className="drops-plan-test">
+            <input type="checkbox" checked={testAfterSave} onChange={e => setTestAfterSave(e.target.checked)} />
+            Run a rehearsal after saving. This uses one agent turn, reads the store and sends a test alert.
+          </label>}
           {step.report.notes.length > 0 && <p className="drops-muted">{step.report.notes.join(' ')}</p>}
           <div className="drops-row">
             <button type="button" className="drops-ghost" disabled={busy} onClick={() => { setError(null); setStep({ at: 'url' }); }}>Back</button>
-            <button type="button" className="drops-primary" disabled={busy} onClick={() => save(step.report)}>{busy ? 'Saving…' : 'Save and schedule'}</button>
+            <button type="button" className="drops-primary" disabled={busy || (kind !== 'restock' && !preferences.reminders?.length)} onClick={() => save(step.report)}>{busy ? 'Saving…' : 'Save and schedule'}</button>
           </div>
         </div>
       )}
@@ -266,8 +283,8 @@ export function AddDrop({ api, onClose, onSaved, onAskAgent }: { api: DropsApi; 
       {step.at === 'done' && (
         <div className="drops-done" role="status">
           <strong>{step.name} {step.total ? 'is set.' : 'was saved.'}</strong>
-          <span>{step.total === 0 ? 'Nothing to schedule yet.' : `${step.scheduled} of ${step.total} steps scheduled.`}</span>
-          <button type="button" className="drops-primary" onClick={onClose}>Done</button>
+          <span>{step.total === 0 ? 'No upcoming steps. Check the opening time and choose future reminders in Edit plan.' : `${step.scheduled} of ${step.total} steps scheduled.`}</span>
+          <button type="button" className="drops-primary" disabled={busy} onClick={onClose}>{busy ? 'Starting rehearsal…' : 'Done'}</button>
         </div>
       )}
 

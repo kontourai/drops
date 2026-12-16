@@ -172,3 +172,22 @@
 .drops-choice:hover, .drops-choice:focus-visible { border-color: var(--d-accent); }
 .drops-choice small, .drops-field small { color: var(--d-muted); }
 .drops-ok { color: var(--d-accent) !important; }
+
+.drops-health { grid-column: 1 / -1; }
+.drops-health dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); gap: 12px; margin: 0; }
+.drops-health dt { color: var(--d-muted); font-size: 13px; }
+.drops-health dd { margin: 4px 0 0; font-weight: 600; }
+.drops-plan { display: grid; gap: 10px; margin-block: 8px 16px; }
+.drops-plan fieldset { display: grid; gap: 6px; min-inline-size: 0; margin: 0; padding: 0; border: none; }
+.drops-plan label:not(.drops-field) { display: flex; align-items: center; gap: 10px; min-height: 36px; cursor: pointer; }
+.drops-plan input[type=checkbox] { min-height: 18px; height: 18px; width: 18px; flex-shrink: 0; margin: 0; accent-color: var(--d-accent); }
+.drops-plan small { color: var(--d-muted); font-size: 13px; }
+.drops-plan select { max-width: 100%; }
+.drops-plan legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
+.drops label:has(input:focus-visible), .drops :is(button, a, select):focus-visible { outline: 2px solid var(--d-accent); outline-offset: 2px; }
+
+.drops-health details { margin-block: 6px; }
+.drops-health summary { cursor: pointer; color: var(--d-blue); }
+.drops-health input[type=checkbox] { min-height: 18px; width: 18px; accent-color: var(--d-accent); }
+.drops-plan-test { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.drops-plan-test input[type=checkbox] { min-height: 18px; width: 18px; height: 18px; margin: 0; flex-shrink: 0; accent-color: var(--d-accent); }

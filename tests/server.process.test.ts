@@ -81,6 +81,7 @@ test('the bundled server lists every Drops tool', async () => {
     'drops_plan',
     'drops_read_page',
     'drops_readiness',
+    'drops_rehearse',
     'drops_remove',
     'drops_update',
   ]);
@@ -206,4 +207,65 @@ test('bad input is refused with a message and nothing is fetched or saved', asyn
   const outside = await call('drops_inspect', { url: 'http://10.0.0.1/' });
   expect(outside.error).toMatch(/Could not read the page/);
   expect((await call('drops_list')).length).toBe(2);
+});
+
+test('a rehearsal checks the selected live variant once without consuming a release or updating stock', async () => {
+  const {drop} = await call('drops_add', {
+    url: origin + '/products/runner-9-dune', name:'Rehearsal', platform:'shopify',
+    kind:'timed-queue', opensAt:'2026-12-12T15:00:00Z', items:[{variantId:'4402',quantity:1}],
+    reminders:['preflight','open-session','confirm-queue'], wallet:'Apple Pay',
+  });
+  const before = await call('drops_plan', {id:drop.id});
+  expect(before.jobs).toHaveLength(3);
+  const {token,job} = await call('drops_rehearse', {id:drop.id});
+  expect(job.prompt).toContain(token);
+  expect(job.prompt).not.toContain(drop.id);
+  expect(job.prompt).toMatch(/never add to cart/i);
+  expect(await call('drops_rehearse',{id:drop.id})).toEqual({token,job});
+  expect((await call('drops_check',{id:token,page:{text:'sold out'}})).error).toContain('fresh read');
+  const start = requests.length;
+  const result = await call('drops_check',{id:token});
+  expect(result.available).toBe(productJson.variants.find((v:{id:number})=>String(v.id)==='4402').available);
+  expect(result.scenarios.map((s:{passed:boolean})=>s.passed)).toEqual([true,true,true,true]);
+  expect(result.issues).toEqual([]);
+  expect(await call('drops_check',{id:token})).toEqual(result);
+  expect(requests.slice(start)).toEqual(['/products/runner-9-dune','/products/runner-9-dune.js']);
+  const saved = await call('drops_get',{id:drop.id});
+  expect(saved.rehearsal.result).toEqual(result);
+  expect(saved.lastCheck).toEqual(drop.lastCheck);
+  expect(saved.timeline).toEqual(drop.timeline);
+  expect(saved.status).toBe(drop.status);
+  expect(await call('drops_plan',{id:drop.id})).toEqual(before);
+  expect((await call('drops_rehearse',{id:drop.id,acknowledge:'wrong'})).error).toContain('changed');
+  expect((await call('drops_rehearse',{id:drop.id,acknowledge:token})).rehearsal.acknowledgedAt).toBeTruthy();
+  const next = await call('drops_update',{id:drop.id,opensAt:'2027-01-05T15:00:00Z'});
+  expect(next.wallet).toBe('Apple Pay');
+  expect(next.rehearsal).toBeUndefined();
+  expect((await call('drops_check',{id:token})).error).toContain('expired');
+  const after = await call('drops_plan',{id:drop.id});
+  expect(after.jobs).toHaveLength(3);
+  expect(after.jobs.some((j: {name:string})=>before.jobs.some((b:{name:string})=>j.name===b.name))).toBe(false);
+  const maintain = await call('drops_update',{id:drop.id,maintain:true});
+  expect(maintain.triggers.map((t:{id:string})=>t.id)).toEqual(['t-168h','t-72h','t-30m','t-10m','t-0']);
+  const early = await call('drops_update', { id: drop.id, leadMinutes: 30 });
+  expect(early.triggers.map((t: { id: string }) => t.id)).toEqual(['t-168h', 't-72h', 't-35m', 't-30m', 't-0']);
+  const earlyPlan = await call('drops_plan', { id: drop.id });
+  expect(new Set(earlyPlan.jobs.map((j: { name: string }) => j.name)).size).toBe(5);
+},15000);
+
+test('a blocked rehearsal records uncertainty without changing the prior stock baseline', async()=>{
+  const {drop}=await call('drops_add',{name:'Blocked',platform:'shopify',kind:'restock',url:origin+'/products/guarded-shoe'});
+  const {token}=await call('drops_rehearse',{id:drop.id});
+  const result=await call('drops_check',{id:token});
+  expect(result.issues).toContain('The store requires your browser.');
+  expect(result.available).toBeNull();
+  expect((await call('drops_get',{id:drop.id})).lastCheck).toBeNull();
+},12000);
+
+test('a checkout destination cannot be fetched as a rehearsal',async()=>{
+  const {drop}=await call('drops_add',{name:'Cart',url:origin+'/cart/4402:1',platform:'shopify',kind:'restock'});
+  const {token}=await call('drops_rehearse',{id:drop.id});
+  const before=requests.length;
+  expect((await call('drops_check',{id:token})).error).toContain('product page');
+  expect(requests.length).toBe(before);
 });

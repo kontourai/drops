@@ -116,7 +116,29 @@ export interface TimelineEvent {
   readonly note: string;
 }
 
+export type Reminder = 'remind' | 'preflight' | 'open-session' | 'confirm-queue';
+export type Wallet = 'Store checkout' | 'Shop Pay' | 'Apple Pay' | 'Google Pay' | 'PayPal' | 'Other wallet';
+
+export interface Rehearsal {
+  readonly token: string;
+  readonly started: number;
+  readonly result?: {
+    readonly at: string;
+    readonly available: boolean | null;
+    readonly opensAt: string | null;
+    readonly issues: readonly string[];
+    readonly scenarios?: readonly {name:string; passed:boolean}[];
+  };
+  readonly acknowledgedAt?: string;
+}
+
 export interface Drop {
+  readonly reminders?: readonly Reminder[];
+  readonly wallet?: Wallet;
+  readonly maintain?: boolean;
+  readonly alerts?: boolean;
+  readonly alertRevision?: number;
+  readonly rehearsal?: Rehearsal;
   readonly id: string;
   readonly name: string;
   readonly url: string;

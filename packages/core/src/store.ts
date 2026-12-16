@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { buildCheckoutLink, productPageLink } from './checkout.js';
-import { DEFAULT_LEAD_MINUTES, planTriggers, readinessTemplate } from './plan.js';
+import { DEFAULT_LEAD_MINUTES, maintenanceChecks, planTriggers, readinessTemplate } from './plan.js';
 import { parseLocalOrInstant, resolveTimeZone } from './time.js';
 import type {
   CartItem,
@@ -18,6 +18,10 @@ import type {
 } from './types.js';
 
 export interface DropInput {
+  readonly reminders?: Drop['reminders'];
+  readonly wallet?: Drop['wallet'];
+  readonly maintain?: boolean;
+  readonly alerts?: boolean;
   readonly url: string;
   readonly name?: string | null;
   readonly retailer?: string | null;
@@ -99,7 +103,18 @@ export function materializeDrop(input: DropInput, now: number, base?: Drop): Dro
     checkout,
     notify: [...(input.notify ?? base?.notify ?? ['push', 'inbox'])],
     readiness: keepReadiness ? base.readiness : readinessTemplate(input.kind, platform, queueSystem),
-    triggers: planTriggers(opensAtMs, input.kind, leadMinutes, now),
+    reminders: input.reminders,
+    wallet: input.wallet,
+    maintain: input.maintain,
+    alerts: input.alerts,
+    // A dismissal is terminal in Station. Only an explicit opt-in starts a
+    // new generation of alerts. Refresh and repair reuse the current one.
+    alertRevision: (base?.alertRevision ?? 0) + (input.alerts && !base?.alerts ? 1 : 0),
+    triggers: [
+      ...(input.maintain ? maintenanceChecks(opensAtMs, now) : []),
+      ...planTriggers(opensAtMs, input.kind, leadMinutes, now)
+        .filter(t => !input.reminders || input.reminders.some(p => p === t.purpose)),
+    ],
     status: base?.status ?? (input.kind === 'restock' || opensAtMs === null ? 'watching' : 'scheduled'),
     lastCheck: base?.lastCheck ?? null,
     timeline: base?.timeline ?? [{ at: iso, kind: 'created', note: 'Drop added.' }],
@@ -204,12 +219,22 @@ export class DropStore {
         leadMinutes: patch.leadMinutes ?? base.leadMinutes,
         items: patch.items ?? base.items,
         notify: patch.notify ?? base.notify,
+        reminders: patch.reminders ?? base.reminders,
+        wallet: patch.wallet ?? base.wallet,
+        maintain: patch.maintain ?? base.maintain,
+        alerts: patch.alerts ?? base.alerts,
         ...(patch.straightToCheckout === undefined ? {} : { straightToCheckout: patch.straightToCheckout }),
         ...(patch.discountCode === undefined ? {} : { discountCode: patch.discountCode }),
       };
       const keepCheckout = !patch.items && !patch.url && !patch.platform && patch.straightToCheckout === undefined && patch.discountCode === undefined;
       let next = materializeDrop(merged, this.now(), base);
       if (keepCheckout) next = { ...next, checkout: base.checkout };
+      if (base.opensAt !== next.opensAt || !keepCheckout) {
+        // A store sign-in or card answer can survive a moved opening. A
+        // previous waiting room and stock observation cannot prove this one.
+        next = { ...next, lastCheck: null, readiness: next.readiness.map(item =>
+          item.id === 'session' ? { ...item, state: 'later' as const } : item) };
+      }
       if (patch.status) next = { ...next, status: patch.status };
       data.drops[index] = next;
       return next;
@@ -238,6 +263,23 @@ export class DropStore {
     return this.patchDrop(id, (d) => {
       const event: TimelineEvent = { at: new Date(this.now()).toISOString(), kind: kind.slice(0, 40), note: note.slice(0, 500) };
       return { ...d, timeline: [...d.timeline, event].slice(-MAX_TIMELINE), ...(status ? { status } : {}) };
+    });
+  }
+
+  async startRehearsal(id: string) {
+    return this.patchDrop(id, d => {
+      const started = this.now();
+      if (d.rehearsal && !d.rehearsal.result && started - d.rehearsal.started < 300_000) return d;
+      return { ...d, rehearsal: { token: `probe_${randomBytes(16).toString('hex')}`, started } };
+    });
+  }
+
+  async finishRehearsal(id: string, token: string, result?: NonNullable<Drop['rehearsal']>['result']) {
+    return this.patchDrop(id, d => {
+      const r = d.rehearsal;
+      if (!r || r.token !== token || (!result && !r.result)) throw new DropInputError('Rehearsal changed. Refresh this watch.');
+      if (result && r.result) return d;
+      return { ...d, rehearsal: result ? { ...r, result } : { ...r, acknowledgedAt: new Date(this.now()).toISOString() } };
     });
   }
 

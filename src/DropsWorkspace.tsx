@@ -1,6 +1,7 @@
 import { useApiBase, useSendToChat, useToast } from '@kontourai/station-sdk';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Drop } from '../packages/core/src/types.js';
+import { WatchPlan } from './WatchPlan.js';
 import { AddDrop } from './AddDrop.js';
 import { AGENT, type DropBrief, type DropsApi, stationApi } from './api.js';
 import { countdown, KIND_LABEL, NEXT_STATE, PHASES, phaseIndex, stockLabel, whenLabel } from './view.js';
@@ -26,6 +27,9 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
   const [now, setNow] = useState(nowFn());
 
   const latest = useRef(0);
+  const locked = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const repair = useRef(new Set<string>());
   const refresh = useCallback(async (focus?: string) => {
     const request = ++latest.current;
     try {
@@ -56,12 +60,25 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
     if (!selected) return setDetail(null);
     let live = true;
     setDetail((current) => current?.id === selected ? current : null);
-    api.scheduled?.(selected).then(
-      (value) => { if (live) setSchedule(value); },
-      () => { if (live) setSchedule(null); },
-    );
-    api.get(selected).then((d) => {
-      if (live) setDetail(d);
+    api.get(selected).then(async d => {
+      if (!live) return;
+      setDetail(d);
+      if (!api.scheduled) return;
+      try {
+        const report = await api.scheduled(selected, d);
+        if (!live) return;
+        setSchedule(report);
+        const key = JSON.stringify([d.id, d.updatedAt, report.activeTimes, report.total,report.missingAlerts]);
+        if (report.confirmed === report.total && !report.missingAlerts) repair.current.clear();
+        if (d.maintain && report.permissions && report.healthy && !report.conflicts?.length &&
+          (report.confirmed < report.total || report.missingAlerts) && !locked.current && !repair.current.has(key)) {
+          repair.current.add(key);
+          void act(async () => {
+            const current = await api.get(d.id);
+            if (current.maintain && current.updatedAt === d.updatedAt) await api.schedule((await api.plan(d.id)).jobs, current);
+          });
+        }
+      } catch { if (live) setSchedule(null); }
     }, (e) => {
       if (live) setError(e.message);
     });
@@ -80,6 +97,12 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
     setConfirmId(null);
   }, [selected]);
 
+  useEffect(() => {
+    if (schedule?.probe !== 'waiting') return;
+    const timer = setTimeout(() => void refresh(), 5000);
+    return () => clearTimeout(timer);
+  }, [schedule, refresh]);
+
   function askAgent(event: FormEvent) {
     event.preventDefault();
     const text = ask.trim();
@@ -89,12 +112,21 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
   }
 
   async function act(fn: () => Promise<unknown>, done?: string) {
+    if (locked.current) return false;
+    locked.current = true;
+    setBusy(true);
     try {
       await fn();
       if (done) showToast({ message: done, type: 'success' });
       await refresh();
+      return true;
     } catch (e) {
       showToast({ message: (e as Error).message, type: 'error' });
+      await refresh();
+      return false;
+    } finally {
+      locked.current = false;
+      setBusy(false);
     }
   }
 
@@ -106,7 +138,7 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
 
   const ready = detail?.readiness.filter((r) => r.state === 'ready').length ?? 0;
   const planned = detail?.triggers.filter((t) => t.atMs > now) ?? [];
-  const complete = schedule && schedule.confirmed === schedule.total;
+  const complete = schedule && schedule.confirmed === schedule.total && !schedule.missingAlerts;
 
   return (
     <main className="drops">
@@ -119,12 +151,12 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
             <input id="drops-ask" placeholder="Describe a drop…" value={ask} onChange={(e) => setAsk(e.target.value)} />
             <button type="submit" className="drops-ghost" disabled={!ask.trim()}>Set up with agent</button>
           </form>
-          <button type="button" className="drops-ghost drops-refresh" title="Refresh saved drops" aria-label="Refresh" onClick={() => void refresh()}>
+          <button type="button" className="drops-ghost drops-refresh" title="Refresh saved drops" aria-label="Refresh saved drops" onClick={() => void refresh()}>
             <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14.6 2M19 16a8 8 0 0 1-14.6-2" />
             </svg>
           </button>
-          <button type="button" className="drops-primary drops-add-button" onClick={() => setAdding(true)}><span aria-hidden="true">＋</span>Add drop</button>
+          <button type="button" className="drops-primary drops-add-button" disabled={busy} onClick={() => setAdding(true)}><span aria-hidden="true">＋</span>Add drop</button>
         </header>
       )}
 
@@ -151,7 +183,7 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
       )}
 
       {!adding && !error && (!drops || (selected && !detail)) && <p role="status" className="drops-muted">Loading drops…</p>}
-      {!adding && detail && (
+      {!adding && detail && detail.id === selected && (
         <div className="drops-grid">
           <section className="drops-card drops-hero" aria-labelledby="hero-h">
             <div className="drops-row">
@@ -187,7 +219,7 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
               {detail.checkout && detail.checkout.lands !== 'product' && (
                 <a className="drops-ghost" href={detail.url} target="_blank" rel="noreferrer noopener">Product page</a>
               )}
-              <button type="button" className="drops-ghost" disabled={checking || removing} onClick={() => {
+              <button type="button" className="drops-ghost" disabled={busy || checking || removing} onClick={() => {
                 setChecking(true);
                 void act(async () => {
                   const result = await api.check(detail.id);
@@ -200,20 +232,26 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
                 }).finally(() => setChecking(false));
               }}>{checking ? 'Checking…' : 'Check now'}</button>
               <button type="button" className="drops-ghost" onClick={() => sendToChat(`Watch drop ${detail.id} now. Product page: ${detail.url}. If Drops tools are unavailable, tell me to use Check now in the pane.`)}>Watch with agent</button>
-              <button type="button" className="drops-quiet drops-danger" disabled={checking || scheduling || removing}
+              <button type="button" className="drops-quiet drops-danger" disabled={busy || checking || scheduling || removing}
                 aria-expanded={confirmId === detail.id} onClick={() => setConfirmId(confirmId === detail.id ? null : detail.id)}>Remove drop</button>
             </div>
             {confirmId === detail.id && (
               <div className="drops-confirm" role="group" aria-label="Confirm removal">
                 <span>Remove {detail.name} and its matching scheduled steps? Edited steps stay in Automations.</span>
                 <button type="button" className="drops-ghost" disabled={removing} onClick={() => setConfirmId(null)}>Cancel</button>
-                <button type="button" className="drops-ghost drops-danger" disabled={checking || scheduling || removing} onClick={() => {
+                <button type="button" className="drops-ghost drops-danger" disabled={busy || checking || scheduling || removing} onClick={() => {
                   setRemoving(true);
                   void act(() => api.remove(detail.id), 'Drop removed. Check Automations for any edited steps.').finally(() => setRemoving(false));
                 }}>Remove drop and matching steps</button>
               </div>
             )}
           </section>
+
+          {api.rehearse && api.edit && api.acknowledge && <WatchPlan key={detail.id} drop={detail} report={schedule} busy={busy} now={now}
+            onTest={() => void act(() => api.rehearse!(detail.id), 'Rehearsal scheduled. Watch checks will update here.')}
+            onSave={p => act(() => api.edit!(detail, p), 'Watch plan saved.')}
+            onAck={token => void act(() => api.acknowledge!(detail.id, token), 'Test alert confirmed.')}
+            onReview={() => sendToChat(`Review watch ${detail.id} with drops_get and drops_plan. Explain the last rehearsal, store time changes, missing reminders and checklist items. If the release ended, summarize the results, check for the next opening and offer to reschedule the same selection. Never claim that an order was placed. The pane reports ${schedule ? `${schedule.confirmed} of ${schedule.total} scheduled` : 'an unverified schedule'}. Suggest repairs. Ask before changing the plan. Keep checkout manual.`)} />}
 
           <section className="drops-card" aria-labelledby="ready-h">
             <div className="drops-row">
@@ -228,6 +266,7 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
                   <button
                     type="button"
                     className={`drops-state drops-state-${r.state}`}
+                    disabled={busy}
                     aria-label={`${r.label}: ${STATE_LABEL[r.state]}. Change`}
                     onClick={() => act(() => api.readiness(detail.id, r.id, NEXT_STATE[r.state]))}
                   >
@@ -257,11 +296,11 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
             {schedule?.external && (
               <span className="drops-muted">Reminders run in agent chats. If the agent can’t check stock, use Check now.</span>
             )}
-            {!complete && (<button type="button" className="drops-ghost" disabled={scheduling || removing} onClick={() => act(async () => {
+            {!complete && (<button type="button" className="drops-ghost" disabled={busy || scheduling || removing || Boolean(schedule?.conflicts?.length)} onClick={() => act(async () => {
                 setScheduling(true);
                 try {
                   const { jobs } = await api.plan(detail.id);
-                  const count = jobs.length ? await api.schedule(jobs) : 0;
+                  const count = jobs.length ? await api.schedule(jobs, detail) : 0;
                   showToast({ message: count ? `${count} scheduled steps confirmed.` : 'No upcoming steps.', type: 'info' });
                 } finally {
                   setScheduling(false);
@@ -277,7 +316,7 @@ export function DropsWorkspace({ api: injected, now: nowFn = Date.now }: { api?:
           <ul className="drops-list">
             {drops.map((d) => (
               <li key={d.id}>
-                <button type="button" aria-pressed={d.id === selected} onClick={() => setSelected(d.id)}>
+                <button type="button" disabled={busy} aria-pressed={d.id === selected} onClick={() => setSelected(d.id)}>
                   <strong>{d.name}</strong>
                   <span>{d.opensAt ? countdown(Date.parse(d.opensAt) - now) : stockLabel(d.available)}</span>
                   <small>{d.retailer} · ready {d.ready}</small>
