@@ -2,6 +2,14 @@ import type { DropKind, Platform, QueueSystem, ReadinessItem, Trigger } from './
 
 export const DEFAULT_LEAD_MINUTES = 10;
 
+export function maintenanceChecks(opensAtMs: number | null, now: number): Trigger[] {
+  if (!opensAtMs) return [];
+  return [7, 3].flatMap(days => {
+    const atMs = opensAtMs - days * 86400_000;
+    return atMs > now ? [{ id: `t-${days * 24}h`, offsetMinutes: days * 1440, atMs, purpose: 'watch' as const, summary: 'Check for changes' }] : [];
+  });
+}
+
 /**
  * The T-minus plan for a release that opens at `opensAtMs`. Triggers already
  * in the past at `now` are left out. A restock has no open time and no plan;
@@ -10,9 +18,10 @@ export const DEFAULT_LEAD_MINUTES = 10;
 export function planTriggers(opensAtMs: number | null, kind: DropKind, leadMinutes: number, now: number): Trigger[] {
   if (opensAtMs === null || kind === 'restock') return [];
   const lead = Math.min(Math.max(Math.round(leadMinutes), 1), 120);
+  const preflight = Math.max(30, lead + 5);
   const steps: Omit<Trigger, 'atMs'>[] = [
     { id: 't-24h', offsetMinutes: 24 * 60, purpose: 'remind', summary: 'Reminder and readiness check' },
-    { id: 't-30m', offsetMinutes: Math.max(30, lead + 5), purpose: 'preflight', summary: 'Pre-flight: sign-in, card, clock, network' },
+    { id: `t-${preflight}m`, offsetMinutes: preflight, purpose: 'preflight', summary: 'Pre-flight: sign-in, card, clock, network' },
     {
       id: `t-${lead}m`,
       offsetMinutes: lead,

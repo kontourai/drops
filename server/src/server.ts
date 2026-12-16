@@ -19,6 +19,7 @@ import {
   productPageLink,
   summarizeCheck,
 } from '@kontourai/drops';
+import { checkProbe, rehearsalJob } from './rehearsal.js';
 import { jobsFor } from './plan-jobs.js';
 
 export const VERSION = '0.2.0';
@@ -35,6 +36,12 @@ const kind = z.enum(['timed-queue', 'registered', 'restock']);
 const platform = z.enum(['shopify', 'woocommerce', 'bigcommerce', 'salesforce-commerce', 'magento', 'squarespace', 'unknown']);
 const queueSystem = z.enum(['queue-it', 'cloudflare-waiting-room', 'akamai-visitor-prioritization', 'unknown']);
 const items = z.array(z.object({ variantId: z.string().describe('Variant id from drops_inspect'), quantity: z.number().int().min(1).max(99) })).max(10);
+const preferences = {
+  reminders: z.array(z.enum(['remind', 'preflight', 'open-session', 'confirm-queue'])).min(1).max(4).optional(),
+  wallet: z.enum(['Store checkout', 'Shop Pay', 'Apple Pay', 'Google Pay', 'PayPal', 'Other wallet']).optional(),
+  maintain: z.boolean().optional(),
+  alerts: z.boolean().optional(),
+};
 const channel = z.enum(['push', 'sound', 'inbox']);
 /** What a browser showed: pass it instead of letting Drops fetch the page. */
 const observedPage = z
@@ -126,6 +133,7 @@ export function createServer(deps: ServerDeps): McpServer {
         timeZone: z.string().optional(),
         leadMinutes: z.number().int().min(1).max(120).optional().describe('How early to open the page and join the waiting room (default 10)'),
         items: items.optional(),
+        ...preferences,
         notify: z.array(channel).optional(),
         platform: platform.optional(),
         queueSystem: queueSystem.optional(),
@@ -181,6 +189,7 @@ export function createServer(deps: ServerDeps): McpServer {
         timeZone: z.string().optional(),
         leadMinutes: z.number().int().min(1).max(120).optional(),
         items: items.optional(),
+        ...preferences,
         notify: z.array(channel).optional(),
         straightToCheckout: z.boolean().optional(),
         discountCode: z.string().max(40).optional(),
@@ -197,6 +206,19 @@ export function createServer(deps: ServerDeps): McpServer {
   );
 
   server.registerTool(
+    'drops_rehearse',
+    {
+      description: 'Prepare a separate five-minute rehearsal for the scheduler. Submit its job exactly once. Only acknowledge a test notification on explicit user confirmation.',
+      inputSchema: z.object({ id: z.string(), acknowledge: z.string().optional() }),
+    },
+    async ({ id, acknowledge }) => guard(async () => {
+      if (acknowledge !== undefined) return store.finishRehearsal(id, acknowledge);
+      const drop = await store.startRehearsal(id);
+      return { job: rehearsalJob(drop, deps.agentSlug), token: drop.rehearsal!.token };
+    }),
+  );
+
+  server.registerTool(
     'drops_check',
     {
       description:
@@ -206,6 +228,10 @@ export function createServer(deps: ServerDeps): McpServer {
     },
     async ({ id, url, page }) =>
       guard(async () => {
+        if (id.startsWith('probe_')) {
+          if (page || url) throw new DropInputError('Rehearsals require a fresh read of the saved product.');
+          return checkProbe(id, deps);
+        }
         const drop = await store.get(id);
         if (!drop) throw new DropInputError(`No drop with id "${id}".`);
         const result: InspectResult = page

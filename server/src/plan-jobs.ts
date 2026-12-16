@@ -32,6 +32,8 @@ function promptFor(drop: Drop, trigger: Trigger): string {
         return `Drops: ${ref} opens now. Call drops_check with the id once. Alert the person immediately with the current result and ${drop.url}. Only if summary.available is true and there is no error, offer the returned checkoutUrl. If tools are unavailable, send the product link and say stock is unverified. ${BLOCKED} ${RULES}`;
       }
       return `Drops: ${ref} opens now. If browser tools are unavailable or need approval, remind the person to check their existing tab now and stop. Otherwise watch the open Browser pane tab: every 30-60 seconds take browser_snapshot and call drops_read_page with the id. When personsTurn is true, alert the person at once with the headline${drop.checkout ? ` and offer the cart link ${drop.checkout.url}` : ''}, then stop. Stop after 45 minutes or if the page says sold out, and say what happened. ${RULES}`;
+    case 'watch':
+      return `Check ${ref} once with drops_check. If the page reports a time different from ${drop.opensAt}, explain the new time and ask before moving reminders. Report a changed selection, blocked read or availability. Otherwise finish quietly. ${RULES}`;
     default:
       return `Drops: check ${ref} with drops_check and report only changes. ${BLOCKED} ${RULES}`;
   }
@@ -46,7 +48,7 @@ export function jobsFor(drop: Drop, agent: string, now: number): PlannedJob[] {
     return [
       {
         name: `${prefix}-watch`,
-        displayName: `Drops: watch ${drop.name}`,
+        displayName: `Drops: watch ${drop.name}`.slice(0, 120),
         agent,
         schedule: { kind: 'every', everyMs: minutes * 60_000 },
         prompt: `Drops restock watch for drop "${drop.name}" (id ${drop.id}). Call drops_check with the id. ${BLOCKED} If changes includes "available", alert the person now with the product name${drop.checkout ? ` and the cart link ${drop.checkout.url}` : ''}. If changes is empty, end without a message. ${RULES}`,
@@ -57,8 +59,8 @@ export function jobsFor(drop: Drop, agent: string, now: number): PlannedJob[] {
   return drop.triggers
     .filter((t) => t.atMs > now)
     .map((t) => ({
-      name: `${prefix}-${t.id}`,
-      displayName: `Drops: ${drop.name} · ${t.summary}`,
+      name: `${prefix}-${Date.parse(drop.opensAt!).toString(36)}-${t.id}`,
+      displayName: `Drops: ${drop.name.slice(0, 48)} · ${t.summary}`.slice(0, 120),
       agent,
       schedule: { kind: 'at' as const, timeMs: t.atMs, deleteAfterRun: true as const },
       prompt: promptFor(drop, t),

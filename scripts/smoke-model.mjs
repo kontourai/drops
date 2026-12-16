@@ -26,7 +26,37 @@ const server = createServer(async (req, res) => {
     }
     const body = JSON.parse(raw);
     const last = body.messages.at(-1);
-    const id = /\(id (smoke-(?:restock|reminder)-[a-f0-9]{6})\)/.exec(JSON.stringify(last.content))?.[1];
+    // The pane hands reviews to an interactive, streaming Station chat.
+    // Exercise both read tools for a synthetic watch without contacting a store.
+    if (body.stream) {
+      const input = body.messages.findLast(m => m.role === 'user');
+      const watch = /Review watch ([a-z0-9-]+) with drops_get and drops_plan/.exec(JSON.stringify(input?.content))?.[1];
+      const replies = body.messages.slice(body.messages.lastIndexOf(input) + 1).filter(m => m.role === 'tool');
+      const suffix = ['_dropsGet', '_dropsPlan'][replies.length];
+      const name = watch && suffix && body.tools?.find(t => t.function?.name.endsWith(suffix))?.function.name;
+      const delta = name ? {
+        role: 'assistant', tool_calls: [{
+          index: 0, id: 'review_' + replies.length, type: 'function',
+          function: { name, arguments: JSON.stringify({ id: watch }) },
+        }],
+      } : {
+        role: 'assistant',
+        content: watch && replies.length === 2
+          ? 'Scripted review received two tool replies for ' + watch + '.'
+          : 'Scripted chat received the Drops request.',
+      };
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      function chunk(delta, finish_reason) {
+        const payload = { id: 'drops-smoke', object: 'chat.completion.chunk', created: 1, model,
+          choices: [{ index: 0, delta, finish_reason }] };
+        res.write('data: ' + JSON.stringify(payload) + '\n\n');
+      }
+      chunk(delta, null);
+      chunk({}, name ? 'tool_calls' : 'stop');
+      return res.end('data: [DONE]\n\n');
+    }
+    const probe = /probe_[a-f0-9]{32}/.exec(JSON.stringify(last.content))?.[0];
+    const id = probe ?? /\(id (smoke-(?:restock|reminder)-[a-f0-9]{6})\)/.exec(JSON.stringify(last.content))?.[1];
     const check = body.tools?.find((t) => t.function?.name.endsWith('_dropsCheck'));
     const call = last.role === 'user' && id && check;
     const result = last.role === 'tool' ? 'Scripted check complete.' : 'This fixture only runs the Drops smoke test.';
@@ -37,7 +67,7 @@ const server = createServer(async (req, res) => {
         id: 'stock_check', type: 'function',
         function: {
           name: check.function.name,
-          arguments: JSON.stringify({ id, page: { productJson: JSON.stringify({ variants: [{ id: 4402, available: true }] }) } }),
+          arguments: JSON.stringify(probe ? { id:probe } : { id, page: { productJson: JSON.stringify({ variants: [{ id: 4402, available: true }] }) } }),
         },
       }],
     } : { role: 'assistant', content: result };

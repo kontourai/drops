@@ -110,8 +110,15 @@ try {
   assert.match(await bundle.text(), /drops-workspace/);
   step('pane bundle served');
 
-  const agents = (await api('GET', '/api/agents')).data;
-  const agent = agents.find((a) => a.slug === AGENT);
+  // During installation Station may return its previous stable catalog.
+  let agents = [];
+  let agent;
+  for (let i=0;i<12;i++) {
+    agents = (await api('GET', '/api/agents')).data;
+    agent = agents.find(a => a.slug === AGENT);
+    if (agent) break;
+    await delay(500);
+  }
   assert.ok(agent, `agent listed (slugs: ${agents.map((a) => a.slug).join(', ')})`);
   assert.ok(!agent.execution?.agentConnectionId, 'Choose the Station engine with a model connection for Drops');
   assert.deepEqual(agent.toolsConfig.mcpServers, [TOOL.slice(0, -1)]);
@@ -181,8 +188,36 @@ try {
     assert.ok(checked.timeline.some((event) => event.kind === 'check:available'));
     step('scheduler executed the tool and persisted the selected restock');
 
-    // Exercise a real due time too. Station evaluates schedules once per
-    // minute and retains a disabled record of a successful one-shot.
+    // A separate one-shot invokes the probe through the same unattended
+    // tool bridge. A guarded loopback URL gives a deterministic refusal.
+    const dry = (await tool('drops_add', {
+      url: 'http://127.0.0.1:1/product', name: 'Smoke rehearsal', kind: 'restock', platform:'unknown',
+    })).drop;
+    pendingDrops.add(dry.id);
+    const { job, token } = await tool('drops_rehearse',{id:dry.id});
+    await api('POST','/scheduler/jobs',{...job, requestKey:job.name});
+    pendingJobs.add(job.name);
+    const expires = job.schedule.timeMs + 90000;
+    let tested;
+    do {
+      await delay(1000);
+      tested = (await api('GET','/scheduler/jobs')).data.find(j=>j.name===job.name);
+    } while(tested?.enabled && Date.now() < expires);
+    assert.deepEqual(tested?.recentOutcomes?.outcomes, ['worked']);
+    const rehearsal = await tool('drops_get',{id:dry.id});
+    assert.equal(rehearsal.rehearsal.token, token);
+    assert.equal(rehearsal.lastCheck, null);
+    assert.deepEqual(rehearsal.timeline,dry.timeline);
+    assert.ok(rehearsal.rehearsal.result?.issues.length);
+    const runs = (await api('GET','/scheduler/jobs/'+job.name+'/logs')).data;
+    assert.equal(runs.length,1);
+    assert.equal(runs[0].jobId,tested.unattendedPrincipal.jobId);
+    assert.equal(runs[0].manual,false);
+    const checkedAt = Date.parse(rehearsal.rehearsal.result.at);
+    assert.ok(Date.parse(runs[0].startedAt) <= checkedAt && checkedAt <= Date.parse(runs[0].completedAt));
+    step(`isolated probe and automatic receipt verified, claimed ${Date.parse(runs[0].startedAt)-job.schedule.timeMs}ms from deadline`);
+
+    // A successful reminder retains its disabled record.
     const reminder = (await tool('drops_add', {
       url: drop.url, name: 'Smoke reminder', kind: 'timed-queue', platform: 'shopify', items: drop.items,
       opensAt: new Date(Date.now() + 86400_000 + 15_000).toISOString(),

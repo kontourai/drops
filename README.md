@@ -38,7 +38,42 @@ session, uses proxies or gets around a waiting room.
 ## Two ways to set up a drop
 
 - **Guided.** In the pane, choose **Add drop** and paste a link. Choose **Look up** or **Enter details manually** to skip the store read. Pick the size, confirm the time and save.
-- **Ask the agent.** Tell the Drops agent, for example, *"Set up the Runner 9 drop: https://…, size 9.5"*. After the agent saves it, choose **Refresh**, select the drop and choose **Schedule missing steps**. This also recovers a partial schedule without duplicating matching jobs.
+- **Ask the agent.** Tell the Drops agent, for example, *"Set up the Runner 9 drop: https://…, size 9.5"*. After the agent saves it, choose **Refresh saved drops**, select the drop and choose **Schedule missing steps**. This also recovers a partial schedule without duplicating matching jobs.
+
+## Rehearse a watch
+
+Select **Run rehearsal** and **Start test**, or opt in when saving the watch.
+Station starts a separate one-time job on the configured agent. One model turn
+can cost credits. Drops gives it a short-lived test ID. The test reads the
+product, checks the selected variant and time, validates the link locally,
+and simulates in-stock, sold-out, blocked and rescheduled releases. It cannot
+consume a reminder or advance the live stock baseline. A blocked or ambiguous
+read leaves the relevant checks unresolved. Simulations are labeled separately.
+
+**Watch checks** compares the tool result with the automatic run's identity and
+time window. A completed chat alone does not pass. Rehearse again after changing
+the plan or engine. Run history stays in Automations. **Review with agent**
+asks for an explanation and proposed fixes without authorizing changes.
+
+A test sends a separate Station notification. Choose **I received the test
+alert** only after seeing it on the device you intend to use. Delivery to a
+particular device depends on its subscription, focus and notification settings.
+**Send named Station alerts** schedules a product-specific notification for
+each timed reminder independently of the agent. The product name may appear
+on a lock screen. Changing or removing steps in Drops cancels their pending
+alerts. Changes made directly in Automations do not cancel independent alerts.
+
+Use **Edit plan** to choose reminders or accept a detected new opening.
+Older watches can have a different set of active reminders. Review the
+preselected times and save to keep just those steps. **Maintain this watch**
+adds optional checks seven and three days before a release. With the watch open,
+Drops checks for missing approved jobs and alerts on refresh. A paused,
+edited or duplicate job needs review in Automations. If a save fails partway,
+verify both the old and new schedule there before retrying.
+
+**Preferred checkout** records a preference for the merchant's own checkout.
+Shop Pay, Apple Pay, Google Pay and PayPal depend on store and device support.
+Drops does not connect to a wallet, store payment credentials or place orders.
 
 ## Agent tools
 
@@ -50,6 +85,7 @@ These are served by `server/drops-mcp.mjs`:
 | `drops_add` / `drops_update` / `drops_remove` | asks | Saves, changes or removes a drop (fills gaps from `drops_inspect`) |
 | `drops_list` / `drops_get` | auto | Lists drops with countdowns, or shows one drop with its timeline |
 | `drops_check` | auto | Re-reads the page and reports changes such as a restock, a sell-out or a moved time |
+| `drops_rehearse` | asks | Prepares an isolated test or records your confirmation of its alert |
 | `drops_read_page` | auto | Classifies a page the agent has open: waiting room, available, your turn and so on |
 | `drops_plan` | auto | Plans scheduler jobs, ready for `station-control add_job` |
 | `drops_checkout_link` / `drops_readiness` | auto | Builds the cart link, or updates the checklist |
@@ -85,10 +121,9 @@ npm run package   # writes out/station-drops: only what Station installs
 1. For agent-driven stock checks, set up a **Station engine** model connection
    that supports tool calls. The pane also supports external engines through
    Station's authenticated MCP UI bridge. With an external engine, timed
-   reminders run in dedicated agent chats. Station can withhold plugin tools
-   from those chats because they require environment variables. Verify that
-   the agent can run `drops_get` and `drops_check` before relying on automatic
-   checks. You can still use **Check now** in the pane.
+   reminders run in dedicated agent chats. Enable **Plugin tools for external
+   engines** on a supporting Station, grant only the required unattended
+   tools and run a rehearsal before relying on stock checks. You can still use **Check now** in the pane.
 2. For a sidebar app, turn on the **Plugin apps** Feature Preview. In
    **Apps › Library › Install plugin**, paste the absolute path to
    `out/station-drops`. Use this same path for updates. If **Plugin Agent
@@ -116,8 +151,9 @@ agent. The helper preserves other permissions. Browser interaction still needs
 a person. The pane saves the drop even if scheduling is unavailable. After
 enabling checks, choose **Retry scheduling** or **Schedule missing steps**.
 
-Station checks for due jobs once a minute. A release reminder can arrive a
-minute late, plus model and delivery time. For a fast sale, open your tab
+Station hosts with one-time deadline support wake for the next scheduled job.
+Older hosts check once a minute. Keep the host awake. Agent turns and alert
+delivery can add delay. For a fast sale, open your tab
 early and use the countdown. Completed one-shot jobs stay disabled in
 Automations for history.
 
@@ -169,7 +205,7 @@ node scripts/station-smoke.mjs --run-check
 node scripts/scheduled-checks.mjs --disable
 ```
 
-The second command triggers the repeating job through Station, then waits
+The second command triggers the repeating job through Station, verifies a separate rehearsal against a guarded URL and its automatic run receipt, then waits
 up to 105 seconds for a separate timed reminder to run automatically. The
 fixture responds with a tool call carrying a synthetic stock observation.
 Both runs must finish and save the stock change. The reminder must also

@@ -22212,12 +22212,20 @@ ${page.text}`.slice(0, 2e5);
 
 // packages/core/src/plan.ts
 var DEFAULT_LEAD_MINUTES = 10;
+function maintenanceChecks(opensAtMs, now) {
+  if (!opensAtMs) return [];
+  return [7, 3].flatMap((days) => {
+    const atMs = opensAtMs - days * 864e5;
+    return atMs > now ? [{ id: `t-${days * 24}h`, offsetMinutes: days * 1440, atMs, purpose: "watch", summary: "Check for changes" }] : [];
+  });
+}
 function planTriggers(opensAtMs, kind2, leadMinutes, now) {
   if (opensAtMs === null || kind2 === "restock") return [];
   const lead = Math.min(Math.max(Math.round(leadMinutes), 1), 120);
+  const preflight = Math.max(30, lead + 5);
   const steps = [
     { id: "t-24h", offsetMinutes: 24 * 60, purpose: "remind", summary: "Reminder and readiness check" },
-    { id: "t-30m", offsetMinutes: Math.max(30, lead + 5), purpose: "preflight", summary: "Pre-flight: sign-in, card, clock, network" },
+    { id: `t-${preflight}m`, offsetMinutes: preflight, purpose: "preflight", summary: "Pre-flight: sign-in, card, clock, network" },
     {
       id: `t-${lead}m`,
       offsetMinutes: lead,
@@ -23586,7 +23594,17 @@ function materializeDrop(input, now, base) {
     checkout,
     notify: [...input.notify ?? base?.notify ?? ["push", "inbox"]],
     readiness: keepReadiness ? base.readiness : readinessTemplate(input.kind, platform2, queueSystem2),
-    triggers: planTriggers(opensAtMs, input.kind, leadMinutes, now),
+    reminders: input.reminders,
+    wallet: input.wallet,
+    maintain: input.maintain,
+    alerts: input.alerts,
+    // A dismissal is terminal in Station. Only an explicit opt-in starts a
+    // new generation of alerts. Refresh and repair reuse the current one.
+    alertRevision: (base?.alertRevision ?? 0) + (input.alerts && !base?.alerts ? 1 : 0),
+    triggers: [
+      ...input.maintain ? maintenanceChecks(opensAtMs, now) : [],
+      ...planTriggers(opensAtMs, input.kind, leadMinutes, now).filter((t) => !input.reminders || input.reminders.some((p) => p === t.purpose))
+    ],
     status: base?.status ?? (input.kind === "restock" || opensAtMs === null ? "watching" : "scheduled"),
     lastCheck: base?.lastCheck ?? null,
     timeline: base?.timeline ?? [{ at: iso, kind: "created", note: "Drop added." }],
@@ -23670,12 +23688,19 @@ var DropStore = class {
         leadMinutes: patch.leadMinutes ?? base.leadMinutes,
         items: patch.items ?? base.items,
         notify: patch.notify ?? base.notify,
+        reminders: patch.reminders ?? base.reminders,
+        wallet: patch.wallet ?? base.wallet,
+        maintain: patch.maintain ?? base.maintain,
+        alerts: patch.alerts ?? base.alerts,
         ...patch.straightToCheckout === void 0 ? {} : { straightToCheckout: patch.straightToCheckout },
         ...patch.discountCode === void 0 ? {} : { discountCode: patch.discountCode }
       };
       const keepCheckout = !patch.items && !patch.url && !patch.platform && patch.straightToCheckout === void 0 && patch.discountCode === void 0;
       let next = materializeDrop(merged, this.now(), base);
       if (keepCheckout) next = { ...next, checkout: base.checkout };
+      if (base.opensAt !== next.opensAt || !keepCheckout) {
+        next = { ...next, lastCheck: null, readiness: next.readiness.map((item) => item.id === "session" ? { ...item, state: "later" } : item) };
+      }
       if (patch.status) next = { ...next, status: patch.status };
       data.drops[index] = next;
       return next;
@@ -23701,6 +23726,21 @@ var DropStore = class {
       return { ...d, timeline: [...d.timeline, event].slice(-MAX_TIMELINE), ...status ? { status } : {} };
     });
   }
+  async startRehearsal(id) {
+    return this.patchDrop(id, (d) => {
+      const started = this.now();
+      if (d.rehearsal && !d.rehearsal.result && started - d.rehearsal.started < 3e5) return d;
+      return { ...d, rehearsal: { token: `probe_${randomBytes(16).toString("hex")}`, started } };
+    });
+  }
+  async finishRehearsal(id, token, result) {
+    return this.patchDrop(id, (d) => {
+      const r = d.rehearsal;
+      if (!r || r.token !== token || !result && !r.result) throw new DropInputError("Rehearsal changed. Refresh this watch.");
+      if (result && r.result) return d;
+      return { ...d, rehearsal: result ? { ...r, result } : { ...r, acknowledgedAt: new Date(this.now()).toISOString() } };
+    });
+  }
   setCheck(id, summary) {
     return this.patchDrop(id, (d) => ({ ...d, lastCheck: summary }));
   }
@@ -23715,6 +23755,88 @@ var DropStore = class {
     });
   }
 };
+
+// server/src/rehearsal.ts
+function rehearsalJob(drop, agent) {
+  const { token, started } = drop.rehearsal;
+  return {
+    name: `rehearsal-${token.slice(6)}`,
+    displayName: `Test alert \xB7 ${drop.name.slice(0, 90)}`,
+    agent,
+    schedule: { kind: "at", timeMs: started + 5e3, deleteAfterRun: true },
+    prompt: `Rehearsal only. Call drops_check once with id "${token}" and no other arguments. Use no other tools. Reply "Test alert" and report issues or the verified result. Never add to cart, check out, open a browser, start another session, reload a waiting room or solve a site check. Do not schedule anything.`,
+    notifyStart: false
+  };
+}
+function simulateRelease() {
+  const at = "2027-01-05T15:00:00.000Z";
+  const later = "2027-01-12T15:00:00.000Z";
+  const sample = (available, time3) => analyzePage(
+    {
+      url: "https://shop.example/products/test",
+      html: `<time datetime="${time3}">Release</time>`,
+      productJson: JSON.stringify({
+        title: "Test",
+        variants: [
+          { id: 42, available },
+          { id: 43, available: true }
+        ]
+      })
+    },
+    { now: Date.parse("2027-01-01T00:00:00Z") }
+  );
+  const selected = ["42"];
+  const ready = summarizeCheck({ ok: true, report: sample(true, at) }, null, at, selected);
+  const sold = summarizeCheck({ ok: true, report: sample(false, at) }, ready.summary, at, selected);
+  const moved = summarizeCheck({ ok: true, report: sample(false, later) }, sold.summary, at, selected);
+  const blocked = summarizeCheck({ ok: false, error: "Blocked" }, null, at, selected);
+  return [
+    { name: "In stock", passed: ready.changes.some((c) => c.kind === "available") },
+    { name: "Sold out", passed: sold.changes.some((c) => c.kind === "sold-out") },
+    { name: "Time moved", passed: moved.changes.some((c) => c.kind === "open-time-changed") },
+    { name: "Read blocked", passed: blocked.summary.available === null && Boolean(blocked.summary.error) }
+  ];
+}
+async function checkProbe(token, { store, fetcher, now }) {
+  const drop = (await store.list()).find((d) => d.rehearsal?.token === token);
+  if (!drop?.rehearsal || now() - drop.rehearsal.started > 3e5)
+    throw new DropInputError("Rehearsal expired. Start a new one.");
+  if (drop.rehearsal.result) return drop.rehearsal.result;
+  const { url: url2, timeZone, items: items2, platform: platform2, checkout } = drop;
+  const address = new URL(url2);
+  if (address.username || address.password || /\/(cart(?:\.php)?|checkout|orders?)(\/|$)/i.test(address.pathname) || [...address.searchParams.keys()].some((key) => /^(add-to-cart|checkout|action)$/i.test(key))) {
+    throw new DropInputError("Use a product page for a rehearsal.");
+  }
+  const page = await inspectUrl(url2, { fetcher, now, defaultTimeZone: timeZone });
+  const { summary } = summarizeCheck(
+    page,
+    null,
+    new Date(now()).toISOString(),
+    items2.map((i) => i.variantId)
+  );
+  const issues = [];
+  if (!page.ok) issues.push(page.blocked ? "The store requires your browser." : "The store could not be reached.");
+  else {
+    if (new URL(page.report.finalUrl).origin !== new URL(url2).origin) issues.push("The store redirected to another site.");
+    if (items2.some((i) => !page.report.product.variants.some((v) => v.id === i.variantId)))
+      issues.push("The selected option could not be verified.");
+    if (summary.available === null) issues.push("Stock could not be determined.");
+    if (drop.opensAt && !summary.opensAt) issues.push("The store did not confirm the opening time.");
+    if (drop.opensAt && summary.opensAt && summary.opensAt !== drop.opensAt)
+      issues.push("The store lists a different opening time. Review the schedule.");
+  }
+  const link = checkout && new URL(checkout.url);
+  const built = buildCheckoutLink(platform2, url2, items2, {
+    straightToCheckout: checkout?.lands === "checkout",
+    discountCode: link?.searchParams.get("discount") ?? void 0
+  });
+  if (!link || link.origin !== new URL(url2).origin || link.href !== (built?.url ?? url2))
+    issues.push("Review the product or checkout link.");
+  const scenarios = simulateRelease();
+  if (scenarios.some((test) => !test.passed)) issues.push("A simulated release did not produce its expected result.");
+  const result = { at: summary.at, available: summary.available, opensAt: summary.opensAt, issues, scenarios };
+  return (await store.finishRehearsal(drop.id, token, result)).rehearsal.result;
+}
 
 // server/src/plan-jobs.ts
 var BLOCKED = "If drops_check answers blocked, tell the person the check needs their browser. Do not report stock from a blocked read.";
@@ -23736,6 +23858,8 @@ function promptFor(drop, trigger) {
         return `Drops: ${ref} opens now. Call drops_check with the id once. Alert the person immediately with the current result and ${drop.url}. Only if summary.available is true and there is no error, offer the returned checkoutUrl. If tools are unavailable, send the product link and say stock is unverified. ${BLOCKED} ${RULES2}`;
       }
       return `Drops: ${ref} opens now. If browser tools are unavailable or need approval, remind the person to check their existing tab now and stop. Otherwise watch the open Browser pane tab: every 30-60 seconds take browser_snapshot and call drops_read_page with the id. When personsTurn is true, alert the person at once with the headline${drop.checkout ? ` and offer the cart link ${drop.checkout.url}` : ""}, then stop. Stop after 45 minutes or if the page says sold out, and say what happened. ${RULES2}`;
+    case "watch":
+      return `Check ${ref} once with drops_check. If the page reports a time different from ${drop.opensAt}, explain the new time and ask before moving reminders. Report a changed selection, blocked read or availability. Otherwise finish quietly. ${RULES2}`;
     default:
       return `Drops: check ${ref} with drops_check and report only changes. ${BLOCKED} ${RULES2}`;
   }
@@ -23748,7 +23872,7 @@ function jobsFor(drop, agent, now) {
     return [
       {
         name: `${prefix2}-watch`,
-        displayName: `Drops: watch ${drop.name}`,
+        displayName: `Drops: watch ${drop.name}`.slice(0, 120),
         agent,
         schedule: { kind: "every", everyMs: minutes * 6e4 },
         prompt: `Drops restock watch for drop "${drop.name}" (id ${drop.id}). Call drops_check with the id. ${BLOCKED} If changes includes "available", alert the person now with the product name${drop.checkout ? ` and the cart link ${drop.checkout.url}` : ""}. If changes is empty, end without a message. ${RULES2}`,
@@ -23757,8 +23881,8 @@ function jobsFor(drop, agent, now) {
     ];
   }
   return drop.triggers.filter((t) => t.atMs > now).map((t) => ({
-    name: `${prefix2}-${t.id}`,
-    displayName: `Drops: ${drop.name} \xB7 ${t.summary}`,
+    name: `${prefix2}-${Date.parse(drop.opensAt).toString(36)}-${t.id}`,
+    displayName: `Drops: ${drop.name.slice(0, 48)} \xB7 ${t.summary}`.slice(0, 120),
     agent,
     schedule: { kind: "at", timeMs: t.atMs, deleteAfterRun: true },
     prompt: promptFor(drop, t),
@@ -23773,6 +23897,12 @@ var kind = _enum(["timed-queue", "registered", "restock"]);
 var platform = _enum(["shopify", "woocommerce", "bigcommerce", "salesforce-commerce", "magento", "squarespace", "unknown"]);
 var queueSystem = _enum(["queue-it", "cloudflare-waiting-room", "akamai-visitor-prioritization", "unknown"]);
 var items = array(object({ variantId: string2().describe("Variant id from drops_inspect"), quantity: number2().int().min(1).max(99) })).max(10);
+var preferences = {
+  reminders: array(_enum(["remind", "preflight", "open-session", "confirm-queue"])).min(1).max(4).optional(),
+  wallet: _enum(["Store checkout", "Shop Pay", "Apple Pay", "Google Pay", "PayPal", "Other wallet"]).optional(),
+  maintain: boolean2().optional(),
+  alerts: boolean2().optional()
+};
 var channel = _enum(["push", "sound", "inbox"]);
 var observedPage = object({
   title: string2().max(400).optional(),
@@ -23846,6 +23976,7 @@ function createServer(deps) {
         timeZone: string2().optional(),
         leadMinutes: number2().int().min(1).max(120).optional().describe("How early to open the page and join the waiting room (default 10)"),
         items: items.optional(),
+        ...preferences,
         notify: array(channel).optional(),
         platform: platform.optional(),
         queueSystem: queueSystem.optional(),
@@ -23897,6 +24028,7 @@ function createServer(deps) {
         timeZone: string2().optional(),
         leadMinutes: number2().int().min(1).max(120).optional(),
         items: items.optional(),
+        ...preferences,
         notify: array(channel).optional(),
         straightToCheckout: boolean2().optional(),
         discountCode: string2().max(40).optional(),
@@ -23911,6 +24043,18 @@ function createServer(deps) {
     async ({ id }) => ok({ removed: await store.remove(id) })
   );
   server.registerTool(
+    "drops_rehearse",
+    {
+      description: "Prepare a separate five-minute rehearsal for the scheduler. Submit its job exactly once. Only acknowledge a test notification on explicit user confirmation.",
+      inputSchema: object({ id: string2(), acknowledge: string2().optional() })
+    },
+    async ({ id, acknowledge }) => guard(async () => {
+      if (acknowledge !== void 0) return store.finishRehearsal(id, acknowledge);
+      const drop = await store.startRehearsal(id);
+      return { job: rehearsalJob(drop, deps.agentSlug), token: drop.rehearsal.token };
+    })
+  );
+  server.registerTool(
     "drops_check",
     {
       description: "Look at a drop's page now (one polite request, two on Shopify) and compare with the last look. Returns what changed (back in stock, open time moved, sold out) and records it. Tell the person only when changes is non-empty. If the store refuses servers the result has blocked and readInBrowser: read the page in the Station browser and call drops_check again with page.",
@@ -23918,6 +24062,10 @@ function createServer(deps) {
       annotations: { openWorldHint: true }
     },
     async ({ id, url: url2, page }) => guard(async () => {
+      if (id.startsWith("probe_")) {
+        if (page || url2) throw new DropInputError("Rehearsals require a fresh read of the saved product.");
+        return checkProbe(id, deps);
+      }
       const drop = await store.get(id);
       if (!drop) throw new DropInputError(`No drop with id "${id}".`);
       const result = page ? { ok: true, report: analyzePage({ url: url2 ?? drop.url, ...page }, { now: now(), defaultTimeZone: drop.timeZone }) } : await inspectUrl(drop.url, { fetcher, now, defaultTimeZone: drop.timeZone });
