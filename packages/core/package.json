@@ -1,6 +1,6 @@
 {
   "name": "@kontourai/drops",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Get ready for limited online releases: detect a store's platform and waiting room, find variant ids and announced open times with evidence, build public cart links, plan T-minus steps and read what a queue page is showing. It prepares and reports; it never checks out.",
   "license": "Apache-2.0",
   "repository": { "type": "git", "url": "git+https://github.com/kontourai/drops.git", "directory": "packages/core" },

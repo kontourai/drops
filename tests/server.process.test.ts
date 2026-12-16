@@ -84,6 +84,7 @@ test('the bundled server lists every Drops tool', async () => {
     'drops_rehearse',
     'drops_remove',
     'drops_update',
+    'station_update_check',
   ]);
   expect(tools.find((t) => t.name === 'drops_inspect')?.annotations?.readOnlyHint).toBe(true);
 });
@@ -268,4 +269,20 @@ test('a checkout destination cannot be fetched as a rehearsal',async()=>{
   const before=requests.length;
   expect((await call('drops_check',{id:token})).error).toContain('product page');
   expect(requests.length).toBe(before);
+});
+
+test('the offline update check detects a changed selection without revealing watches or contacting the store', async () => {
+  const start = requests.length;
+  const before = await call('station_update_check');
+  const { drop } = await call('drops_add', {
+    url: origin + '/products/runner-9-dune', name: 'Private choice', platform: 'shopify',
+    kind: 'restock', items: [{ variantId: '4402', quantity: 1 }],
+  });
+  const result = await call('station_update_check');
+  expect(result).toEqual({ version: '0.3.0', ok: true, count: before.count + 1, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  expect(await call('station_update_check')).toEqual(result);
+  expect(await call('drops_get', { id: drop.id })).toEqual(drop);
+  await call('drops_update', { id: drop.id, items: [{ variantId: '4401', quantity: 1 }] });
+  expect((await call('station_update_check')).fingerprint).not.toEqual(result.fingerprint);
+  expect(requests).toHaveLength(start);
 });

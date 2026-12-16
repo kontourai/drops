@@ -75,6 +75,15 @@ verify both the old and new schedule there before retrying.
 Shop Pay, Apple Pay, Google Pay and PayPal depend on store and device support.
 Drops does not connect to a wallet, store payment credentials or place orders.
 
+## Updating safely
+
+Station’s optional plugin update checks can call `station_update_check` before
+and after installing a release. It runs the four offline simulations, checks
+for duplicate job names and returns the running version, result, count and
+a fingerprint of the saved watches. It never visits a store or sends a
+notification. Use **Run rehearsal** separately to test a live store read.
+The first upgrade from a version without this check needs manual review.
+
 ## Agent tools
 
 These are served by `server/drops-mcp.mjs`:
@@ -85,6 +94,7 @@ These are served by `server/drops-mcp.mjs`:
 | `drops_add` / `drops_update` / `drops_remove` | asks | Saves, changes or removes a drop (fills gaps from `drops_inspect`) |
 | `drops_list` / `drops_get` | auto | Lists drops with countdowns, or shows one drop with its timeline |
 | `drops_check` | auto | Re-reads the page and reports changes such as a restock, a sell-out or a moved time |
+| `station_update_check` | asks | Rehearses offline and fingerprints saved watches for Station |
 | `drops_rehearse` | asks | Prepares an isolated test or records your confirmation of its alert |
 | `drops_read_page` | auto | Classifies a page the agent has open: waiting room, available, your turn and so on |
 | `drops_plan` | auto | Plans scheduler jobs, ready for `station-control add_job` |
