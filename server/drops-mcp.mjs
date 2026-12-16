@@ -7,6 +7,7 @@ var __export = (target, all) => {
 };
 
 // server/src/server.ts
+import { createHash as createHash3 } from "node:crypto";
 import { homedir } from "node:os";
 import { join as join2 } from "node:path";
 
@@ -23891,7 +23892,7 @@ function jobsFor(drop, agent, now) {
 }
 
 // server/src/server.ts
-var VERSION = "0.2.0";
+var VERSION = "0.3.0";
 var USER_AGENT = `StationDrops/${VERSION} (+https://github.com/kontourai/drops)`;
 var kind = _enum(["timed-queue", "registered", "restock"]);
 var platform = _enum(["shopify", "woocommerce", "bigcommerce", "salesforce-commerce", "magento", "squarespace", "unknown"]);
@@ -24001,6 +24002,28 @@ function createServer(deps) {
       }
       const drop = await store.add(filled);
       return { drop, next: "Call drops_plan with this id to get the scheduler jobs to create." };
+    })
+  );
+  server.registerTool(
+    "station_update_check",
+    {
+      description: "Rehearse release classification offline and fingerprint saved watches. No network, scheduling or purchases.",
+      inputSchema: object({}),
+      annotations: { readOnlyHint: true, openWorldHint: false }
+    },
+    async () => guard(async () => {
+      const drops = (await store.list()).sort((a, b) => a.id.localeCompare(b.id));
+      const checks = simulateRelease();
+      const valid = drops.every((drop) => {
+        const jobs = jobsFor(drop, deps.agentSlug, now());
+        return new Set(jobs.map((job) => job.name)).size === jobs.length;
+      });
+      return {
+        version: VERSION,
+        ok: valid && checks.length === 4 && checks.every((check) => check.passed),
+        count: drops.length,
+        fingerprint: createHash3("sha256").update(JSON.stringify(drops)).digest("hex")
+      };
     })
   );
   server.registerTool(

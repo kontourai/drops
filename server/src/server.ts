@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
@@ -19,10 +20,10 @@ import {
   productPageLink,
   summarizeCheck,
 } from '@kontourai/drops';
-import { checkProbe, rehearsalJob } from './rehearsal.js';
+import { checkProbe, rehearsalJob, simulateRelease } from './rehearsal.js';
 import { jobsFor } from './plan-jobs.js';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 const USER_AGENT = `StationDrops/${VERSION} (+https://github.com/kontourai/drops)`;
 
 export interface ServerDeps {
@@ -160,6 +161,29 @@ export function createServer(deps: ServerDeps): McpServer {
         const drop = await store.add(filled);
         return { drop, next: 'Call drops_plan with this id to get the scheduler jobs to create.' };
       }),
+  );
+
+  server.registerTool(
+    'station_update_check',
+    {
+      description: 'Rehearse release classification offline and fingerprint saved watches. No network, scheduling or purchases.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => guard(async () => {
+      const drops = (await store.list()).sort((a, b) => a.id.localeCompare(b.id));
+      const checks = simulateRelease();
+      const valid = drops.every(drop => {
+        const jobs = jobsFor(drop, deps.agentSlug, now());
+        return new Set(jobs.map(job => job.name)).size === jobs.length;
+      });
+      return {
+        version: VERSION,
+        ok: valid && checks.length === 4 && checks.every(check => check.passed),
+        count: drops.length,
+        fingerprint: createHash('sha256').update(JSON.stringify(drops)).digest('hex'),
+      };
+    }),
   );
 
   server.registerTool(
